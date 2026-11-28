@@ -36,22 +36,36 @@ const HOST_REMINDER_BLOCK = /<system-reminder>[\s\S]*?<\/system-(?:reminder|ambe
 const HOST_REMINDER_TAG = /<\/?system-(?:reminder|amber)[^>]*>/gi
 const HOST_REMINDER_TIME = /^.*Time sampled while preparing turn\b.*$/gim
 const HOST_REMINDER_CONTENT = /^\s*Current content: \d+% \(\d+\/\d+\)\s*$/gim
+// 2026-11-28 修复：运行时还会往模型输出里塞 af 元信息标签（<af tokens=… time=…>mNNNNN，可能不带闭合），
+// 这类标签连同内容一起被原样发出去过（脏输出事故 11-27/11-28）。解析前整段剥除，残缺的 af 标签残片也清掉。
+const AF_META_TAG = /<af\b[^>]*>[\s\S]*?(?:<\/af\/?>|$)/gi
+const AF_META_BROKEN = /<\/?af(?=[\s>]|$)[^<>]*$/gi
 
 export function stripHostReminders(text) {
-  return String(text || '')
+  let out = String(text || '')
     .replace(HOST_REMINDER_BLOCK, '')
     .replace(HOST_REMINDER_TAG, '')
     .replace(HOST_REMINDER_TIME, '')
     .replace(HOST_REMINDER_CONTENT, '')
-    .replace(/\n{3,}/g, '\n\n')
+  for (let i = 0; i < 3 && AF_META_TAG.test(out); i++) out = out.replace(AF_META_TAG, '')
+  out = out.replace(AF_META_BROKEN, '')
+  return out.replace(/\n{3,}/g, '\n\n')
 }
 
 // ——沉默判定：几种写法的「不接话」——
 const SILENCE_FORMS = new Set([SILENCE, '［沉默］', '(沉默)', '（沉默）'])
+// 2026-11-28 修复：此前 isSilence 用全等匹配，只有「单独一个 [沉默]」才算沉默。
+// 模型把沉默重复输出（「[沉默][沉默]」）、或在后面追加解释（「[沉默]关于……」）、
+// 或用省略号（「……」「……」）表达不说话时，整段会被当正文发进聊天（脏输出事故 11-27/11-28）。
+// 现改为：整段剥掉所有沉默记号后若什么都不剩，就是沉默。
+const SILENCE_MARK_RE = /\[沉默\]|\[沉默\]|［沉默］|（沉默）|\(沉默\)|……+|⋯+|\.{3,}|。+/g
 
 export function isSilence(text) {
   const t = String(text || '').trim()
-  return t === '' || SILENCE_FORMS.has(t)
+  if (t === '') return true
+  if (SILENCE_FORMS.has(t)) return true
+  const stripped = t.replace(SILENCE_MARK_RE, '').trim()
+  return stripped === ''
 }
 
 // ——气泡上限：文字气泡最多 5 条，多的并进最后一条 ——
@@ -121,7 +135,12 @@ function textToItems(value) {
   const cleaned = stripMarkdown(stripStrayTags(String(value || '').replace(/<\/?reply[^>]*>/g, '')))
   if (!cleaned || isSilence(cleaned)) return []
   const lines = splitLines(cleaned)
-  return lines.filter(lineWorthKeeping).map((line) => ({ kind: 'text', value: line }))
+  return lines
+    // 2026-11-28 修复：行首的沉默占位剥掉（「[沉默]关于……」→「关于……」），剥完空了就丢行
+    .map((line) => line.replace(/^(?:\[沉默\]|\[沉默\]|［沉默］|（沉默）|\(沉默\))\s*/i, '').trim())
+    .filter((line) => line && !isSilence(line))
+    .filter(lineWorthKeeping)
+    .map((line) => ({ kind: 'text', value: line }))
 }
 
 export function parseReply(text) {
@@ -196,8 +215,11 @@ export function parseReply(text) {
     used = true
   }
 
-  if (!items.length) return { silent: true, items: [] }
-  return { silent: false, items: foldTextItems(items) }
+  // 2026-11-28 修复：兜底滤掉「只剩省略号/沉默记号」的文字气泡（如「……」「[沉默][沉默]」）。
+  // isSilence 已改为可识别这类组合，这里对切分后的每个 text 项再过一遍，防单行漏网。
+  const kept = items.filter((item) => item.kind !== 'text' || !isSilence(item.value))
+  if (!kept.length) return { silent: true, items: [] }
+  return { silent: false, items: foldTextItems(kept) }
 }
 
 // ——拆分文字：有代码块或太长的不拆；列表味重的不拆 ——
