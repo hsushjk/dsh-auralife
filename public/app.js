@@ -421,7 +421,9 @@ function renderDebug(main) {
         (d.lastAssess ? ' · 最近评估 ' + fmt(d.lastAssess.at) + ' ' + (d.lastAssess.awake ? '醒着' : '在睡') + ' 冲动 ' + d.lastAssess.urge + '/100' : ' · 还没评估过') +
         (d.lastSpokeAt ? ' · 上次开口 ' + fmt(d.lastSpokeAt) + (d.coldMarked ? ' · 已记「被冷落」' : '') : '') +
         (d.inQuiet ? ' · ⚠ 睡眠时段' : ' · 醒着时段') + '（阈值 ' + (d.threshold ?? 55) + '）',
-      ctx ? '上下文  ' + ctx.ratio + '% (估算 ' + ctx.tokens + '/' + ctx.window + ')' + (ctx.ratio >= 85 ? ' ⚠ 快满了' : '') : '',
+      ctx ? (ctx.ratio === null || ctx.ratio === void 0
+        ? '上下文  窗口未知（平台没给 contextWindow） · 用量 ' + ctx.tokens
+        : '上下文  ' + ctx.ratio + '% (估算 ' + ctx.tokens + '/' + ctx.window + ')' + (ctx.ratio >= 85 ? ' ⚠ 快满了' : '')) : '',
       l.boot && l.boot.at ? '代码    ' + fmt(l.boot.at) + ' 加载' : '代码    ⚠ 旧版（DSH 没重启，新代码没生效）',
     ].filter((x) => x !== '')
     out.textContent = lines.join('\n')
@@ -1663,7 +1665,7 @@ function sectionModel() {
     '<option value="__default__">默认（跟随 DSH）</option>' +
     models.map((m) => '<option value="' + esc(m.provider + '::' + m.model) + '">' + esc(m.provider + ' / ' + m.model) + '</option>').join('') +
     '</select></div></div>' +
-    rowSelect('思考强度', 'model.reasoningEffort', [['off', '关'], ['low', '低'], ['high', '高'], ['max', '满'], ['custom', '自定义']]) +
+    rowSelect('思考强度', 'model.reasoningEffort', [['off', 'off'], ['low', 'low'], ['high', 'high'], ['max', 'max'], ['custom', 'custom']]) +
     rowWhen('model.reasoningEffort:custom', rowInput('自定义值', 'model.reasoningEffortCustom')) +
     '</div></div>'
 }

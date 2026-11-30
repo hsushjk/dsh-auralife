@@ -21,8 +21,8 @@ const MAX_TYPING_HOLD_MS = 60 * 1000
 const MERGE_MAX_SEC = 8 // 连发合并的最长窗口（内置，用户不可调）
 const ROTATE_RATIO = 0.85 // 估算用量超过窗口 85% 就归档旧会话、开新会话
 const ROTATE_FIXED_TOKENS = 2000 // 平台固定开销估算（系统提示+工具定义+注入上下文）
-const MODEL_WINDOW_FALLBACK = { 'deepseek-chat': 64000, 'deepseek-reasoner': 64000, 'deepseek-flash': 128000, 'deepseek-v3': 128000 }
-const DEFAULT_WINDOW = 64000
+// 窗口不再按模型名查表：表里没有的模型（比如 qwen-token-plan-cn/deepseek-v4.1-flash-1017）
+// 会一路落到 64K 兜底，把 1M 窗口算成 528%。现在只读平台给的 contextWindow，读不到就当未知。
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const sessionKey = (id) => String(id || '').replace(/^session-/, '')
@@ -169,21 +169,52 @@ export function createHub({
   async function saveMap(m) { await updateMap((disk) => { disk.chats = (m && m.chats) || {} }) }
 
   // —— 上下文兜底估算用量，接近上限就把旧会话归档、开新会话 ——
-  // 窗口优先级手动配置 chat.contextWindow > DSH 平台事件带出的 liveWindow
-  // （request/context 事件的 contextWindow，dsh-context 面板显示的真实窗口如 1M）
-  // > agentDefaultModel.currentSelection().contextWindow > 模型名查表 > 64K。
-  function contextWindow() {
+  // 窗口只认平台给的数：手动配置 chat.contextWindow > tokenMeter 现读的 contextWindow
+  // > session/event 里 request/context 带出的 liveWindow > agentDefaultModel 选中项的 contextWindow。
+  // 全都拿不到就返回 0 =「未知」，绝不拿默认值顶上（以前拿错的 64K 会把 1M 窗口算成 528%）。
+  function contextWindow(session) {
     const cfgWin = Number(getConfig().chat?.contextWindow)
     if (Number.isFinite(cfgWin) && cfgWin > 0) return cfgWin
+    const meterWin = windowFromMeter(session)
+    if (meterWin > 0) return meterWin
     if (liveWindow > 0) return liveWindow
     try {
       const svc = dsh.get('agentDefaultModel')
       const sel = svc && typeof svc.currentSelection === 'function' ? svc.currentSelection() : null
       if (sel && Number.isFinite(sel.contextWindow) && sel.contextWindow > 0) return sel.contextWindow
-      const m = String(modelSel().model || liveModel || '').toLowerCase()
-      for (const k of Object.keys(MODEL_WINDOW_FALLBACK)) if (m.includes(k)) return MODEL_WINDOW_FALLBACK[k]
     } catch {}
-    return DEFAULT_WINDOW
+    return 0
+  }
+
+  // 平台真窗口：dsh-token-meter 的 contextPressure(session).contextWindow（跟 dsh-context 面板同源）。
+  // 读到就顺手写进 liveWindow，后面没有 session 可用的地方还能吃这份缓存。
+  function windowFromMeter(session) {
+    try {
+      const meter = dsh.get('tokenMeter')
+      if (!meter || !session || typeof meter.contextPressure !== 'function') return 0
+      const cp = meter.contextPressure(session)
+      const w = Number(cp && cp.contextWindow)
+      if (Number.isFinite(w) && w > 0) { liveWindow = w; return w }
+    } catch { /* 宿主没这个服务就当读不到 */ }
+    return 0
+  }
+
+  // 当前会话对象（只读，不 resolve、不创建）：窗口和用量都得靠它才读得到平台真值。
+  function currentSession(chatId) {
+    try {
+      const sid = map().chats?.[chatId]?.sessionId
+      if (!sid) return null
+      const live = dsh.agents?.get?.(sid)
+      if (live?.session?.id) return live.session
+      const store = dsh.sessions || dsh.get('sessions')
+      for (const id of [sid, sessionKey(sid), 'session-' + sessionKey(sid)]) {
+        try {
+          const s = store && typeof store.get === 'function' ? store.get(id) : null
+          if (s && s.id) return s
+        } catch { /* 试下一个写法 */ }
+      }
+    } catch { /* 拿不到就当没有 */ }
+    return null
   }
 
   // host.js 在 session/event 里捕获 request/context 事件后调这个：记下平台真实窗口。
@@ -192,18 +223,19 @@ export function createHub({
     if (typeof model === 'string' && model) liveModel = model
   }
 
-  function contextUsage(chatId, force) {
+  function contextUsage(chatId, force, session) {
     const c = usageCache.get(chatId)
     const now = Date.now()
     if (!force && c && now - c.t < 10000) return c
-    const win = contextWindow()
+    const win = contextWindow(session || (force ? currentSession(chatId) : null))
     const real = usageReal.get(chatId)
     const fresh = real && now - real.t < 30 * 60_000 ? real : null
     // 兜底估算只算「本会话开始之后」的消息，避免老对话把窗口用量算虚高、提前轮换（用户指出过这一点）。
     const entry = map().chats[chatId]
     const startedAt = Number(entry && entry.createdAt) || 0
     const tokens = fresh ? real.used : Math.round(history.bytesSince(chatId, startedAt) * 0.4) + ROTATE_FIXED_TOKENS
-    const u = { t: now, tokens, window: win, ratio: Math.round((tokens / win) * 1000) / 10, source: fresh ? 'platform' : 'estimate' }
+    // 窗口未知时 ratio 给 null，面板显示「窗口未知」，不编一个百分比出来。
+    const u = { t: now, tokens, window: win, ratio: win > 0 ? Math.round((tokens / win) * 1000) / 10 : null, source: fresh ? 'platform' : 'estimate' }
     usageCache.set(chatId, u)
     return u
   }
@@ -211,7 +243,9 @@ export function createHub({
   // C：上下文轮换只换 session，不动聊天记录——不在 DSH 自己的截断之外另造一套窗口管理。
   async function rotateIfNeeded(chat) {
     if (chat.system) return false
-    const u = contextUsage(chat.chatId, true)
+    const u = contextUsage(chat.chatId, true, currentSession(chat.chatId))
+    // 分母没读到就这轮不判：宁可不动，也不拿猜的窗口把 1M 会话当 64K 归档。
+    if (!(u.window > 0)) return false
     if (u.tokens < u.window * ROTATE_RATIO) return false
     const prior = map().chats[chat.chatId]
     const rec = {
@@ -423,11 +457,18 @@ export function createHub({
     if (prev && prev.toolsKey === toolsKey) return
     if (prev) for (const d of prev.disposers) { try { d() } catch {} }
     const disposers = []
+    // 插件热重载后，老实例挂在同一个 agent 上的注册还在，新实例挂不上也拿不到它的 disposer。
+    // 这种情况不是错误：生效的是老那份，等 DSH 清掉 effect 自然会消失。按 info 记一句跳过就行，
+    // 别每轮刷一屏 warn 把日志糊住。
+    const duplicate = (e) => /already registered in this scope/.test(String((e && e.message) || ''))
     for (const tool of tools) {
       try {
         const d = agent.ctx.tools.register(tool)
         if (typeof d === 'function') disposers.push(d)
-      } catch (e) { log.warn('挂工具失败 ' + tool.name + '：' + e.message) }
+      } catch (e) {
+        if (duplicate(e)) log.info('工具 ' + tool.name + ' 已由旧实例挂着，跳过本次挂载')
+        else log.warn('挂工具失败 ' + tool.name + '：' + e.message)
+      }
     }
     try {
       const d = agent.ctx.systemPrompt.context({
@@ -440,7 +481,10 @@ export function createHub({
         },
       })
       if (typeof d === 'function') disposers.push(d)
-    } catch (e) { log.warn('挂上下文失败：' + e.message) }
+    } catch (e) {
+      if (duplicate(e)) log.info('上下文 auralife-context 已由旧实例挂着，跳过本次挂载')
+      else log.warn('挂上下文失败：' + e.message)
+    }
     mounted.set(agent, { toolsKey, disposers })
   }
 
