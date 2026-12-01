@@ -186,17 +186,28 @@ export function createHub({
     return 0
   }
 
-  // 平台真窗口：dsh-token-meter 的 contextPressure(session).contextWindow（跟 dsh-context 面板同源）。
-  // 读到就顺手写进 liveWindow，后面没有 session 可用的地方还能吃这份缓存。
-  function windowFromMeter(session) {
+  // 平台真读数：dsh-token-meter 的 contextPressure(session) 同时给 pressureTokens 与 contextWindow
+  // （跟 dsh-context 面板同源）。分子分母同源，读不到就返回 null，绝不拿估算顶上。
+  function pressureFromMeter(session) {
     try {
       const meter = dsh.get('tokenMeter')
-      if (!meter || !session || typeof meter.contextPressure !== 'function') return 0
-      const cp = meter.contextPressure(session)
-      const w = Number(cp && cp.contextWindow)
-      if (Number.isFinite(w) && w > 0) { liveWindow = w; return w }
-    } catch { /* 宿主没这个服务就当读不到 */ }
-    return 0
+      if (!meter || !session || typeof meter.contextPressure !== 'function') return null
+      const cp = meter.contextPressure(session) || {}
+      const out = {}
+      const w = Number(cp.contextWindow)
+      const p = Number(cp.pressureTokens)
+      if (Number.isFinite(w) && w > 0) out.window = w
+      if (Number.isFinite(p) && p > 0) out.tokens = p
+      return out.window || out.tokens ? out : null
+    } catch { return null }
+  }
+
+  // 平台真窗口：读到就顺手写进 liveWindow，后面没有 session 可用的地方还能吃这份缓存。
+  function windowFromMeter(session) {
+    const cp = pressureFromMeter(session)
+    if (!cp || !cp.window) return 0
+    liveWindow = cp.window
+    return cp.window
   }
 
   // 当前会话对象（只读，不 resolve、不创建）：窗口和用量都得靠它才读得到平台真值。
@@ -227,22 +238,38 @@ export function createHub({
     const c = usageCache.get(chatId)
     const now = Date.now()
     if (!force && c && now - c.t < 10000) return c
-    const win = contextWindow(session || (force ? currentSession(chatId) : null))
+    const sess = session || (force ? currentSession(chatId) : null)
+    const win = contextWindow(sess)
     const real = usageReal.get(chatId)
     const fresh = real && now - real.t < 30 * 60_000 ? real : null
     // 兜底估算只算「本会话开始之后」的消息，避免老对话把窗口用量算虚高、提前轮换（用户指出过这一点）。
     const entry = map().chats[chatId]
     const startedAt = Number(entry && entry.createdAt) || 0
-    const tokens = fresh ? real.used : Math.round(history.bytesSince(chatId, startedAt) * 0.4) + ROTATE_FIXED_TOKENS
+    // 系统轮（空间互动、日记、自驱这类）不往聊天分片里写消息，bytesSince 永远是 0，
+    // 靠估算等于永远判不满——这类会话的分子直接取平台压力值，跟分母同源。
+    const meter = String(chatId).startsWith('system:') ? pressureFromMeter(sess) : null
+    let tokens
+    let source
+    if (meter && meter.tokens) {
+      tokens = Math.round(meter.tokens)
+      source = 'platform'
+    } else if (fresh) {
+      tokens = real.used
+      source = 'platform'
+    } else {
+      tokens = Math.round(history.bytesSince(chatId, startedAt) * 0.4) + ROTATE_FIXED_TOKENS
+      source = 'estimate'
+    }
     // 窗口未知时 ratio 给 null，面板显示「窗口未知」，不编一个百分比出来。
-    const u = { t: now, tokens, window: win, ratio: win > 0 ? Math.round((tokens / win) * 1000) / 10 : null, source: fresh ? 'platform' : 'estimate' }
+    const u = { t: now, tokens, window: win, ratio: win > 0 ? Math.round((tokens / win) * 1000) / 10 : null, source }
     usageCache.set(chatId, u)
     return u
   }
 
   // C：上下文轮换只换 session，不动聊天记录——不在 DSH 自己的截断之外另造一套窗口管理。
-  async function rotateIfNeeded(chat) {
-    if (chat.system) return false
+  async function rotateIfNeeded(chat, opts = {}) {
+    // 聊天轮默认不碰系统轮（它们由 runSystemTurn 自己显式传 system:true 才轮换）。
+    if (chat.system && !opts.system) return false
     const u = contextUsage(chat.chatId, true, currentSession(chat.chatId))
     // 分母没读到就这轮不判：宁可不动，也不拿猜的窗口把 1M 会话当 64K 归档。
     if (!(u.window > 0)) return false
@@ -1197,6 +1224,9 @@ export function createHub({
       let timer
       let key = ''
       try {
+        // 系统轮也要管上下文：这类会话（空间互动/日记/自驱）只增不减，以前全靠 DSH 自己截断。
+        // 轮换只归档旧会话、换新会话，不发气泡——跟聊天轮同一套逻辑。
+        await rotateIfNeeded(chat, { system: true }).catch((e) => log.warn('系统轮上下文轮换失败：' + (e?.message || e)))
         const agent = await agentFor(chat)
         key = sessionKey(agent.session?.id)
         let st = turnState.get(key)
