@@ -49,17 +49,6 @@ export function buildTools(deps, { chat, level, sessionId }) {
 
   if (!isSystem) {
     tools.push(defineTool({
-      name: 'web_send_sticker',
-      description: '在当前聊天里发一张表情包。name 写表情的名字或情绪（如「委屈」「开心」「早晚安」），会在表情库里模糊匹配。一般直接在回复里写 <sticker:名字> 就行，这个工具用于回复之外单独补发。',
-      properties: { name: str('表情名字或情绪关键词') },
-      required: ['name'],
-      execute: async ({ name }) => {
-        const ok = await hub.sendSticker(current, String(name || ''))
-        return ok ? { ok: true, message: '发了' } : { ok: false, message: '表情库里没找到合适的' }
-      },
-    }))
-
-    tools.push(defineTool({
       name: 'web_list_stickers',
       description: '看看表情库里有哪些表情（名字和标签），挑表情前可以先看。',
       properties: { query: str('可选，按名字/标签筛选') },
