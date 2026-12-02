@@ -330,7 +330,6 @@ function renderDebug(main) {
       { k: 'cortisol', label: '皮质醇 ±（留空=0）', type: 'number', ph: '-50~50' },
       { k: 'serotonin', label: '血清素 ±（留空=0）', type: 'number', ph: '-50~50' },
     ], build: (v) => { const d = {}; for (const k of ['dopamine', 'cortisol', 'serotonin']) if (v[k] !== '') d[k] = Math.max(-50, Math.min(50, Number(v[k]) || 0)); return { delta: d } } },
-    'energy.set': { fields: [{ k: 'level', label: '体力 0~100', type: 'number', def: '60' }], build: (v) => ({ level: Math.max(0, Math.min(100, Number(v.level) || 0)) }) },
     'wishes.add': { fields: [
       { k: 'text', label: '执念内容', type: 'text', def: 'debug 执念' },
       { k: 'baseTension', label: '初始张力 0~100', type: 'number', def: '80' },
@@ -363,7 +362,6 @@ function renderDebug(main) {
   const ACTS = [
     ['memory', '记忆', [['seed', '种入测试事实'], ['forget', '忘掉一条（给 id）'], ['list', '列事实'], ['consolidate', '整理对话（调模型）'], ['replay', '记忆重放（调模型）'], ['clear', '清空（危险）']]],
     ['chemistry', '三激素', [['set', '设数值'], ['reset', '回基线'], ['event', '注入事件']]],
-    ['energy', '体力', [['set', '设数值'], ['reset', '重置'], ['spend', '扣一点']]],
     ['wishes', '执念', [['list', '列执念'], ['add', '加一条'], ['resolve', '了结一条'], ['clear', '清空（危险）']]],
     ['self', '自我', [['list', '列自我'], ['set', '设条目'], ['remove', '删一条'], ['reset', '回滚出厂']]],
     ['identity', '人格', [['set', '设身份'], ['reset', '清空回种子']]],
@@ -395,7 +393,6 @@ function renderDebug(main) {
     const [l, sf] = await Promise.all([api('/api/life'), api('/api/self')])
     if (!l.ok) { out.textContent = '读不到 /api/life（未登录或接口挂了）'; return }
     const c = l.chemistry || {}
-    const en = l.energy || {}
     const wl = Array.isArray(l.wishes) ? l.wishes : []
     const openW = wl.filter((w) => w.status === 'open')
     const closedN = wl.length - openW.length
@@ -410,7 +407,6 @@ function renderDebug(main) {
     const lines = [
       '内分泌  多巴胺 ' + fx(c.dopamine ?? 50) + ' · 皮质醇 ' + fx(c.cortisol ?? 20) + ' · 血清素 ' + fx(c.serotonin ?? 50) + '（基线 50/20/50，半衰 25/90/180 分钟）',
       chemHist ? '  最近事件：\n' + chemHist.split('\n').map((x) => '    ' + x).join('\n') : '  最近事件：（没有）',
-      '体力    ' + Math.round(en.level ?? 100) + '/100',
       '执念    未了 ' + openW.length + ' 条 · 已了结 ' + closedN + ' 条',
       ...openW.slice(0, 6).map((w) => '  ・' + w.text + '（想念 ' + fx(w.tension ?? 0) + '/100 · 基础 ' + fx(w.baseTension ?? 0) + '）' + (w.id ? '  #' + String(w.id).slice(0, 8) : '')),
       '闹钟    ' + al.length + ' 个未响' + (al.length ? '：' + al.slice(0, 4).map((a) => fmt(a.at) + ' ' + (a.reason || '')).join('；') : ''),

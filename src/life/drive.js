@@ -17,7 +17,7 @@ const DRIVE_BUILTIN = {
   assessLeaseMinutes: 10, // 评估租约：锁内认领后去锁外调模型，超时未落结果才允许别的进程接手
   urgeThreshold: 55,    // AI 评估的「冲动」超过它才开口
   // 「忽然想起」不再是一个固定 0.03 的补丁（#48）：它随「多久没人说话」累积，
-  // 体力满时更容易冒出来，而且记忆里真有旧事时由那件旧事当由头。
+  // 记忆里真有旧事时由那件旧事当由头。
   suddenBaseChance: 0.02,     // 刚满最小间隔时的基础概率
   suddenIdleBonusPerHour: 0.02, // 每多安静一小时，概率往上走一点
   suddenMaxChance: 0.18,      // 封顶，避免沉默久了变成刷屏
@@ -82,10 +82,9 @@ function windowHours(from, to) {
   return mins / 60
 }
 
-export function createDrive({ getConfig, hub, log, life, wishes, memory, chemistry, self, dsh, isMuted, emit, sleep, energy, alarm }) {
-  // sleep/energy/self 在 host 里创建顺序靠后：用 getter 传（函数）延迟取，避免循环依赖。
+export function createDrive({ getConfig, hub, log, life, wishes, memory, chemistry, self, dsh, isMuted, emit, sleep, alarm }) {
+  // sleep/self 在 host 里创建顺序靠后：用 getter 传（函数）延迟取，避免循环依赖。
   const sleepOf = () => (typeof sleep === 'function' ? sleep() : sleep)
-  const energyOf = () => (typeof energy === 'function' ? energy() : energy)
   const selfOf = () => (typeof self === 'function' ? self() : self)
   // alarm 在 host 里也是 getter（创建顺序靠后），这里统一解包（#6）。
   const alarmOf = () => (typeof alarm === 'function' ? alarm() : alarm)
@@ -287,8 +286,6 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     // 以前 inQuiet 只是 LLM 的参考值，她睡着也能主动开口。
     const phase = sleepOf()?.phase?.(Date.now())
     if (phase === 'sleeping' || phase === 'dream_wake') return
-    const gate = energyOf()?.gate?.(Date.now()) || null
-    if (gate && gate.proactive === false) return // #21：体力见底时不主动找人
     const lastInter = life.load().life.lastInteractionAt
     if (!lastInter) return
     if (Date.now() - lastInter < c.idleMinutes * 60_000) return
@@ -372,13 +369,13 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
         const below = !a.awake || a.urge < c.urgeThreshold
         if (below) {
           // 冲动没够线时，偶尔给一点「没来由的念头」（#20/#48）：不是想她想得不行，
-          // 就是忽然想起件小事。现在它随沉默时长累积、受体力加成，记忆里真有旧事时以旧事为由头。
-          const canSudden = a.awake && gate?.sudden !== false && Date.now() - (st.lastSuddenAt || 0) > c.suddenMinGapMinutes * 60_000
+          // 就是忽然想起件小事。现在它随沉默时长累积，记忆里真有旧事时以旧事为由头。
+          const canSudden = a.awake && Date.now() - (st.lastSuddenAt || 0) > c.suddenMinGapMinutes * 60_000
           if (canSudden) {
             const idleH = Math.max(0, (Date.now() - (life.load().life.lastInteractionAt || Date.now())) / 3600_000)
             let sp = null
             try { sp = memory?.spontaneous?.(Date.now(), { chatId: OWNER_ID }) } catch {}
-            const chance = Math.min(c.suddenMaxChance, c.suddenBaseChance + idleH * c.suddenIdleBonusPerHour + (gate?.suddenBonus || 0))
+            const chance = Math.min(c.suddenMaxChance, c.suddenBaseChance + idleH * c.suddenIdleBonusPerHour)
             // #14：运算符短路修掉——记忆里有旧事也该掷骰子，否则 sudden 概率白写；
             // 旧事只决定「由头」，不决定「开不开口」。
             if ((sp?.text || idleH >= 1) && Math.random() < chance) {
@@ -585,7 +582,6 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
       inQuiet: inQuiet(now),
       threshold: tunedDrive(DRIVE_BUILTIN, now.getTime()).urgeThreshold,
       sleep: sleepOf()?.state?.(Date.now()) || null,
-      energyGate: energyOf()?.gate?.(Date.now()) || null,
     }
   }
 

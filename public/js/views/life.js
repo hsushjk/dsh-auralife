@@ -2,7 +2,7 @@ import { esc, fmtDay, fmtClock } from '../format.js'
 
 // 生命视图：一条命的一等公民仪表盘。
 // 子 tab：总览 / 闹钟 / 内分泌 / 身体 / 执念 / 人格 / 器官。
-// 数据源：/api/life（chemistry/energy/wishes/self/pressure/memory/drive/alarms/context），
+// 数据源：/api/life（chemistry/wishes/self/pressure/memory/drive/alarms/context），
 //         /api/wishes、/api/memory/self、/api/organs 做读写。
 
 const TABS = [
@@ -97,7 +97,6 @@ export function createLifeView(ctx) {
     const mem = r.memory || {}
     const urge = drive.lastAssess ? drive.lastAssess.urge : null
     const chem = r.chemistry || {}
-    const en = r.energy || {}
     const mdl = r.model || null
     const idn = r.identity || {}
     const openWishes = wishes.filter((w) => w.status === 'open')
@@ -116,7 +115,6 @@ export function createLifeView(ctx) {
     body.innerHTML =
       '<div class="ov-grid">' +
       chemCard +
-      card('体力', Math.round(en.level ?? 100) + ' / 100') +
       card('冲动（主动找你的动力）', urge == null ? '—' : urge + ' / 100', '') +
       card('执念', String(openWishes.length), '件惦记着') +
       card('自我', String(selfCount), '条 · v' + (self.version || 0)) +
@@ -183,7 +181,6 @@ export function createLifeView(ctx) {
 
   // ---------- 身体 ----------
   function renderBody(body, r) {
-    const en = r.energy || {}
     const d = r.drive || {}
     const a = d.lastAssess || null
     const urge = a ? a.urge : 0
@@ -193,10 +190,6 @@ export function createLifeView(ctx) {
       ? '<div class="muted" style="font-size:12px;margin-top:6px">最近一次自我评估 ' + fmtClock(a.at) + '：' + (a.awake ? '醒着' : '在睡') + '，想找你的冲动 <b>' + a.urge + '</b>/100' + (a.topic ? '，想聊「' + esc(a.topic) + '」' : '') + '。</div>'
       : '<div class="muted" style="font-size:12px;margin-top:6px">Ta 还没做过自我评估（闲置超过 ' + 20 + ' 分钟才会评估一次）。</div>'
     body.innerHTML =
-      '<div class="section"><h3>体力</h3><div class="body">' +
-      '<div class="ov-v" style="font-size:22px">' + Math.round(en.level ?? 100) + ' <span class="muted" style="font-size:13px">/ 100</span></div>' +
-      '<div class="muted" style="font-size:12px;margin-top:6px">体力只跟作息走：醒着回话就消耗，不聊天干活就慢慢恢复，睡觉时恢复更快。</div>' +
-      '</div></div>' +
       '<div class="section"><h3>冲动（主动找你的动力）</h3><div class="body">' +
       '<div class="ov-v" style="font-size:22px">' + (a ? a.urge : '—') + ' <span class="muted" style="font-size:13px">/ 100</span></div>' +
       '<div class="muted" style="font-size:12px;margin-top:6px">想不想找你，由 Ta 自己评估——以挂念着的事、心情、内分泌、你多久没来计算。冲动过 ' + (d.threshold ?? 55) + ' 且醒着，Ta 就会主动开口' + quietLine + '</div>' +

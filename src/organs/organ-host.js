@@ -35,12 +35,6 @@ export const BUILTIN_ORGANS = [
     capabilities: [{ id: 'soma', name: '生理状态', description: '激素水平影响话风（兴致高话密 / 应激话短而急）' }],
   },
   {
-    id: 'energy',
-    name: '身体',
-    description: '体力血条：纯作息驱动（每轮对话消耗、随时间恢复，沉默轮退一半）',
-    capabilities: [{ id: 'vitality', name: '精力', description: '感知自己的体力，疲惫时话短、休息时恢复' }],
-  },
-  {
     id: 'memory',
     name: '海马体',
     description: '长期记忆：事实版本链、线索包召回、情绪锚点、重放、自我演化',
@@ -156,7 +150,7 @@ export function createOrganHost({ dsh, getConfig, log }) {
 
   const contextLine = () => {
     const head = capabilityLine()
-    // 聚合绑定器官的「当下状态 / 说话方式」行为指令（mood/chemistry/energy 等，遵守内感受铁律不报数）。
+    // 聚合绑定器官的「当下状态 / 说话方式」行为指令（chemistry 等，遵守内感受铁律不报数）。
     const active = [...organs.values()].filter((o) => o.status === 'active')
     const directives = []
     for (const o of active) {

@@ -78,9 +78,6 @@ export const DEFAULTS = {
   // 统一自驱：由 pressure 驱动，开口节奏内置（life/drive.js DRIVE_BUILTIN）。
   drive: { enabled: true },
 
-  // 身体（体力）：纯作息驱动，消耗/恢复速率内置（life/energy.js ENERGY_BUILTIN）。
-  energy: { enabled: true },
-
   // 聊天记录原文保留天数用户可改；记忆事实永久留，不受影响。
   history: { keepDays: 30 },
 
@@ -190,8 +187,6 @@ export function normalize(raw) {
 
   const dr = c.drive
   dr.enabled = bool(dr.enabled, true)
-  const en = c.energy
-  en.enabled = bool(en.enabled, true)
   delete c.speakUp
   delete c.selfDrive
   // 模块化：life 内部参数全内置，config 只留模块开关（DESIGN-modular.md §2/§3）。
@@ -206,8 +201,7 @@ export function normalize(raw) {
   delete c.mood // 心情已删情绪归三激素管，旧残留键整体清掉
   for (const k of ['recallCount', 'dailyConsolidate', 'consolidateTimes']) delete c.memory[k]
   for (const k of ['maxPerDay', 'quietFrom', 'quietTo', 'idleMinutes', 'minGapMinutes', 'pressureThreshold']) delete c.drive[k]
-  for (const k of ['costPerTurn', 'costPerRequest', 'recoverPerMinute']) delete c.energy[k]
-  delete c.energy.balance
+  delete c.energy // 体力器官已移除（纯装饰、不 gate 行为），旧配置残留整个清掉
   for (const k of ['autoChance', 'autoMaxChars']) delete c.voice[k]
   for (const k of ['autoChance', 'maxPerHour', 'maxLibrary']) delete c.stickers[k]
   delete c.azoneSocial.maxPerDay

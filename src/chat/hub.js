@@ -11,7 +11,7 @@ import { mimeOf } from '../core/image.js'
 import { createHistory, SEGMENT_LIMIT, DEFAULT_KEEP_DAYS } from './history.js'
 import { createPromptSink } from '../core/prompt-sink.js'
 import { quoteOfMessage, resolveQuote } from './quote.js'
-import { initTurnText, initTurnLedger, rememberTurnText, takeTurnText, chargeTurn, settleTurnCharge, markSettledTurn } from './turn-text.js'
+import { initTurnText, initTurnLedger, rememberTurnText, takeTurnText, markSettledTurn } from './turn-text.js'
 
 const WORKSPACE_DIR = process.env.AURALIFE_WORKSPACE || join(homedir(), 'AuraLife', 'chats')
 const WORKSPACE_TITLE = 'AuraLife · Web'
@@ -29,12 +29,11 @@ const sessionKey = (id) => String(id || '').replace(/^session-/, '')
 
 export function createHub({
   dsh, getConfig, log, stickers, tts, buildTools, contextProviders, dynamicContext,
-  onActivity, isMuted, moodEffects, emit, getModelPreference, sleepStage, energy,
+  onActivity, isMuted, moodEffects, emit, getModelPreference, sleepStage,
 }) {
-  // sleepStage/energy 在 host 里创建顺序靠后：用 getter 延迟取，避免循环依赖。
+  // sleepStage 在 host 里创建顺序靠后：用 getter 延迟取，避免循环依赖。
   // 注意：注入的是「睡眠器官」的 getter，名字不能叫 sleep——会遮蔽模块级的 delay 语义（B）。
   const sleepOf = () => (typeof sleepStage === 'function' ? sleepStage() : sleepStage)
-  const energyOf = () => (typeof energy === 'function' ? energy() : energy)
   const chatlogDir = () => dataDir('chatlog')
   const sessionsFile = () => dataDir('sessions.json')
   const history = createHistory({
@@ -51,10 +50,6 @@ export function createHub({
   const sessionToChat = new Map()
   const turnState = new Map()
   const pending = new Map()
-  // #19：低体力时「看到了先缓几秒再回」。缓的时间挂在 chat 上、消息照常入队，
-  // flush 到点时按队列顺序回——不能用 setTimeout 重新 enqueue（后一句会插到前一句前面），
-  // 也不能丢掉原消息的 wantVoice（语音请求要跟着一起保留）。
-  const replyHoldUntil = new Map() // chatId -> 最早可回复的时间戳
   // 本轮/最近一条入站消息：模型写 <reply/>（不带 id）时，引用「对方刚发的那条」。
   const lastInbound = new Map() // chatId -> message
   const typingUntil = new Map()
@@ -733,30 +728,10 @@ export function createHub({
     emit?.('typing', { chatId, on: false })
   }
 
-  // 体力按轮扣：turn/start 时一次（工具调用再多也不重复），沉默/空轮在 turn/end 退一半。
-  // 只对映射到聊天的会话生效，别的 DSH 会话（比如别的工作区 agent）不耗她的体力。
-  // 体力账本挂在 turnState 上，但内部字段只由 turn-text.js 读写；这里不直接碰 lastTurnNo。
+  // 轮结束标记挂在 turnState 上，字段只由 turn-text.js 读写，这里不直接碰。
   function turnLedger(st) {
     if (!st.ledger || typeof st.ledger !== 'object') st.ledger = initTurnLedger()
     return st.ledger
-  }
-
-  function spendTurnEnergy(st, turn) {
-    const energy = energyOf()
-    if (!energy?.spendTurn) return false
-    if (!chargeTurn(turnLedger(st), turn)) return false
-    try {
-      const p = energy.spendTurn()
-      if (p && typeof p.catch === 'function') p.catch((e) => log.warn('体力消耗失败：' + (e?.message || e)))
-    } catch (e) { log.warn('体力消耗失败：' + (e?.message || e)) }
-    return true
-  }
-
-  function refundTurnEnergy() {
-    try {
-      const p = energyOf()?.refundTurn?.()
-      if (p && typeof p.catch === 'function') p.catch((e) => log.warn('体力退回失败：' + (e?.message || e)))
-    } catch (e) { log.warn('体力退回失败：' + (e?.message || e)) }
   }
 
   function onSessionEvent(session, event) {
@@ -782,8 +757,6 @@ export function createHub({
         const w = startWaitTimers.get(chatId)
         if (w) { clearTimeout(w); startWaitTimers.delete(chatId) }
       }
-      // 同一轮的 turn/start 只扣一次；没有 turn 号（旧格式）时按事件各记一次。
-      spendTurnEnergy(st, hasTurn ? turn : null)
       return
     }
     if (event.type === 'assistant/message') {
@@ -819,8 +792,6 @@ export function createHub({
         if (busy.has(chatId) && busyTurn.get(chatId) === turn) release(chatId)
         return
       }
-      // 这一轮的扣费在 turn/end 结清：退不退都只可能结一次；没扣过费的轮不退（防白退）。
-      const charged = settleTurnCharge(turnLedger(st), hasTurn ? turn : null)
       const completed = d.reason && d.reason.kind === 'completed'
       // 按轮号取：晚到/乱序的 turn/end 也能拿到自己那一轮的文本，不会把有空轮的判成空轮。
       const byTurn = takeTurnText(st.turnText, d.turn)
@@ -837,31 +808,24 @@ export function createHub({
       st.wantVoice = false
       // 超时的那一轮晚到的 turn/end：system 已被超时回调清空，直接丢弃，不能走正常发货分支。
       if (sysTimedOut) {
-        // 超时回调已经退过；这里兜底只处理「回调没拿到轮号、晚到的这一轮才有 charge」的情况。
-        if (charged) refundTurnEnergy()
+        // 超时回调已经处理过这一轮；晚到的 turn/end 直接丢弃。
         log.debug?.(`${chatId}：超时轮次晚到的 turn/end 已忽略`)
         return
       }
       if (sys) {
         if (completed) sys.resolve(text)
         else {
-          // 系统轮（主动开口、空间互动、日记等）超时或中断同样按空轮退一半。
-          if (charged) refundTurnEnergy()
           sys.reject(new Error('这一轮没正常结束：' + (d.reason?.kind || '?')))
         }
         return
       }
       if (!completed) {
-        // 中断的轮也不该按干满一轮算：没发出去就算空轮，退一半。
-        if (charged) refundTurnEnergy()
-        log.warn(`${chatId} 这一轮没正常结束（${d.reason?.kind || '?'}），不发，按空轮退一半体力`)
+        log.warn(`${chatId} 这一轮没正常结束（${d.reason?.kind || '?'}），不发`)
         release(chatId)
         return
       }
-      if (!text) { if (charged) refundTurnEnergy(); wakeWindowDone().catch(() => {}); return release(chatId) }
+      if (!text) { wakeWindowDone().catch(() => {}); return release(chatId) }
       deliver(chatId, text, { wantVoice, userText: lastText })
-        // 沉默轮/一个气泡都没发出去的轮：退一半体力（不想说话不该按干了一轮活算）。
-        .then((info) => { if (charged && info && (info.silent || info.sent === 0)) refundTurnEnergy() })
         .catch((e) => log.warn('发送出错：' + e.message))
         .finally(() => release(chatId))
     }
@@ -1003,23 +967,6 @@ export function createHub({
     } catch (error) {
       log.warn('睡眠门禁出错：' + (error?.message || error))
     }
-    // #19（按用户要求改）：体力低时不是「记账以后再补」，而是「看到了，先隔 3~5 秒再回」。
-    // 不再用 pending-reply（单槽且会被下一句清掉），也不 setTimeout 重新 enqueue——
-    // 只给这个 chat 挂一个「最早回复时间」，消息照常入队；后续消息排在它后面，
-    // 保证先来的先回，语音请求的 wantVoice 也原样带下去。
-    if (chatId === OWNER_ID && !pendingReply && content.length > 0) {
-      try {
-        const chance = Number(energyOf?.()?.gate?.()?.readIgnoreChance) || 0
-        if (chance > 0 && Math.random() < chance) {
-          bump('read_no_reply')
-          const delay = 3000 + Math.floor(Math.random() * 2000)
-          replyHoldUntil.set(chatId, Date.now() + delay)
-          log.info(`这条先缓一缓（体力低），${Math.round(delay / 1000)} 秒后再回`)
-        }
-      } catch (error) {
-        log.warn('已读不回判定出错：' + (error?.message || error))
-      }
-    }
     // 正常收到主人的消息 → 之前「已读不回」的那条不用补了。
     if (chatId === OWNER_ID) persistPendingReply(null)
     if (!cfg.enabled) return
@@ -1141,14 +1088,6 @@ export function createHub({
     const firstSender = [...p.senders][0] || ''
     markBusy(chatId)
     try {
-      // #19：低体力时先把这条消息在队列里按顺序等 3~5 秒再回（不重新排队，不打乱先后）。
-      const hold = Math.max(0, (Number(replyHoldUntil.get(chatId)) || 0) - Date.now())
-      replyHoldUntil.delete(chatId)
-      // B6：这里在 await，unref 会让事件循环在「只剩等它」时空掉；不能 unref。
-      if (hold > 0) await new Promise((resolve) => { setTimeout(resolve, hold) })
-      // 体力低的时候连回复都变慢（#21）：不是装饰，能感觉到她累了。
-      const delay = Number(energyOf()?.gate?.()?.replyDelayMs) || 0
-      if (delay > 0) await new Promise((resolve) => { setTimeout(resolve, delay) })
       await pushToSession(p.chat, content, firstSender, { wantVoice: p.wantVoice, extraSenders: [...p.senders] })
     } catch (e) {
       bump('errors')
@@ -1240,10 +1179,10 @@ export function createHub({
             // 标记超时：这一轮的 turn/end 晚到时不能再落进「正常发货」分支，
             // 否则 system:diary 这类虚拟会话会真的往会话里发气泡。
             s.systemTimedOut = true
-            // 超时的系统轮没干完活，按空轮退一半；标记已结束，晚到的 turn/end 不会再退一次。
+            // 标记这一轮已结束，晚到的 turn/end 不会再被当成正常结束处理。
             const turn = Number.isFinite(Number(s.currentTurn)) ? Number(s.currentTurn) : null
             const ledger = turnLedger(s)
-            if (turn !== null && markSettledTurn(ledger, turn) && settleTurnCharge(ledger, turn)) refundTurnEnergy()
+            if (turn !== null) markSettledTurn(ledger, turn)
             reject(new Error('这一轮超时了'))
           }
         }, timeoutMs)
@@ -1262,7 +1201,7 @@ export function createHub({
         await dsh.sessions.flush(agent.session)
       } catch (e) {
         if (timer) clearTimeout(timer)
-        // 发起/交付失败：这一轮同样没干完，退一半（只对真扣过费的轮生效）。
+        // 发起/交付失败：这一轮没干完，标记已结束。
         const s = key ? turnState.get(key) : null
         if (s) {
           s.system = null
@@ -1270,7 +1209,7 @@ export function createHub({
           s.systemTimedOut = false
           const turn = Number.isFinite(Number(s.currentTurn)) ? Number(s.currentTurn) : null
           const ledger = turnLedger(s)
-          if (turn !== null && markSettledTurn(ledger, turn) && settleTurnCharge(ledger, turn)) refundTurnEnergy()
+          if (turn !== null) markSettledTurn(ledger, turn)
         }
         reject(e)
       }

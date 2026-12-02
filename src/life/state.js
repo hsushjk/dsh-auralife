@@ -13,7 +13,6 @@ export function defaultState(now = Date.now()) {
     version: 1,
     life: { since: now, lastInteractionAt: 0, lastSeenAt: 0 },
     chemistry: { version: 1, at: now, dopamine: 50, cortisol: 20, serotonin: 50 },
-    energy: { version: 1, at: now, level: 100 },
     wishes: [],
     self: { version: 0, updatedAt: 0, traits: [], values: [], boundaries: [] },
     // 她自己挑的模型偏好（null = 用主人配的）。她可以自己改，见 tools.js web_set_my_model。
@@ -43,7 +42,6 @@ export function normalizeState(raw, now = Date.now()) {
     version: Number(s.version) || d.version,
     life: { ...d.life, ...(s.life && typeof s.life === 'object' ? s.life : {}) },
     chemistry: { ...d.chemistry, ...(s.chemistry && typeof s.chemistry === 'object' ? s.chemistry : {}) },
-    energy: { ...d.energy, ...(s.energy && typeof s.energy === 'object' ? s.energy : {}) },
     wishes: Array.isArray(s.wishes) ? s.wishes : d.wishes,
     self: { ...d.self, ...(s.self && typeof s.self === 'object' ? s.self : {}) },
     model: (s.model && typeof s.model === 'object' && s.model.provider && s.model.model) ? { provider: String(s.model.provider), model: String(s.model.model), reasoningEffort: s.model.reasoningEffort || 'low', at: Number(s.model.at) || now, reason: String(s.model.reason || '') } : null,

@@ -74,12 +74,6 @@ export const MODULES = [
     settings: [],
   },
   {
-    id: 'energy', name: '身体', kind: 'life', defaultOn: true,
-    description: '体力随作息起伏：回话消耗、休息恢复',
-    capabilities: ['体力起伏'],
-    settings: [],
-  },
-  {
     id: 'wishes', name: '执念', kind: 'life', defaultOn: true,
     description: 'Ta 心里挂念的事：只有 Ta 自己会挂上、会了结',
     capabilities: ['执念生长', '驱动主动搭话'],

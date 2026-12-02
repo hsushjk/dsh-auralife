@@ -6,7 +6,7 @@
 // 协议：POST /api/debug  body: { module, action, ...args }
 //   memory: clear（清空全部）/ seed（注入事实）/ forget（id 打墓碑）/ consolidate（调模型）/ replay（调模型）/ list
 //   chemistry: set（dopamine/cortisol/serotonin 绝对值）/ reset / event（delta 增量）
-//   energy: set（level 绝对值）/ reset / spend
+//   chemistry: set（level 绝对值）/ reset
 //   wishes: add / resolve（id 或 text 模糊）/ clear
 //   self: reset（清自我认知）/ set（field+entries）
 //   identity: set（name/ownerName/body，模拟 Ta 改人格）/ reset（清空覆盖回出厂种子）
@@ -31,10 +31,10 @@ export function register(router, ctx) {
     const b = await readBody(req)
     const mod = String(b.module || '')
     const action = String(b.action || '')
-    const { hub, chemistry, energy, wishes, life, self, memory, alarm } = ctx.deps || {}
+    const { hub, chemistry, wishes, life, self, memory, alarm } = ctx.deps || {}
     const done = (extra = {}) => json(res, { ok: true, module: mod, action, ...extra })
     const bad = (reason) => json(res, { ok: false, reason: String(reason) })
-    // 直改 state 的通用工具（chemistry/energy 都落盘 state.json）； 走锁内 RMW（锁是异步的，必须 await）
+    // 直改 state 的通用工具（chemistry 落盘 state.json）； 走锁内 RMW（锁是异步的，必须 await）
     const patchState = (fn) => life.update((s) => fn(s))
 
     try {
@@ -108,28 +108,6 @@ export function register(router, ctx) {
           chemistry.event(b.delta && typeof b.delta === 'object' ? b.delta : { dopamine: num(b.dopamine, 0, -50, 50), cortisol: num(b.cortisol, 0, -50, 50), serotonin: num(b.serotonin, 0, -50, 50) }).catch(() => {})
           log.warn(`[debug] chemistry.event：${JSON.stringify(b.delta || {})}`)
           return done({ chemistry: chemistry.peek() })
-        }
-      }
-
-      // ——— energy ———
-      if (mod === 'energy') {
-        if (action === 'set') {
-          await patchState((s) => {
-            if (Number.isFinite(Number(b.level))) s.energy.level = num(b.level, 100, 0, 100)
-            s.energy.at = Date.now()
-          })
-          log.warn(`[debug] energy.set：${JSON.stringify(energy.peek())}`)
-          return done({ energy: energy.peek() })
-        }
-        if (action === 'reset') {
-          await patchState((s) => { s.energy = { version: 1, at: Date.now(), level: 100 } })
-          log.warn('[debug] energy.reset')
-          return done({ energy: energy.peek() })
-        }
-        if (action === 'spend') {
-          const r = await energy.spend()
-          log.warn('[debug] energy.spend')
-          return done({ energy: r })
         }
       }
 

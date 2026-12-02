@@ -57,7 +57,7 @@ function extractJson(raw) {
 // 噩梦意象：判定不交给模型自由发挥，mood=bad 且正文出现这些意象也算噩梦（梦境系统设计 §4）。
 const NIGHTMARE_IMAGERY = /坠落|掉下|追赶|被追|逃跑|失去|丢了|找不到|黑|血|死|沉|淹|窒息|崩塌/
 
-export function createSleep({ life, energy, chemistry, dsh, getConfig, log = console, memory = () => null, drive = () => null, notify = async () => {}, writeDiary = async () => {} }) {
+export function createSleep({ life, chemistry, dsh, getConfig, log = console, memory = () => null, drive = () => null, notify = async () => {}, writeDiary = async () => {} }) {
   // 当前有效状态：state + 钟点合在一起判；tick 没跑到时也不至于卡死在 sleeping。
   function effectiveOf(s, now) {
     const sl = s.sleep
@@ -131,19 +131,6 @@ export function createSleep({ life, energy, chemistry, dsh, getConfig, log = con
         return st
       })
       return { action: 'ignore', chatId, hint: '（她睡着了，第一声没听见）' }
-    }
-    // #29：体力低时「第二声也不一定醒」——wakeAcceptChance 终于接上了线。
-    let chance = 1
-    try {
-      const g = energy?.gate?.(now)
-      if (g && Number.isFinite(Number(g.wakeAcceptChance))) chance = Number(g.wakeAcceptChance)
-    } catch (error) { /* 取不到就按一定醒处理 */ }
-    if (Math.random() > chance) {
-      await life.update((st) => {
-        st.sleep = { ...st.sleep, attempts: (Number(st.sleep.attempts) || 0) + 1, lastAttemptAt: now }
-        return st
-      })
-      return { action: 'ignore', chatId, hint: '（她睡得太沉，好像没醒过来）' }
     }
     await wake(now, 'called')
     return {
@@ -333,7 +320,7 @@ export function createSleep({ life, energy, chemistry, dsh, getConfig, log = con
     let wakePath = ''
     if (nightmare) {
       await wake(now, 'nightmare')
-      // 设计文档只写了 50/50（#8）：不按体力/冷落插队，别让验收时把随机行为误当成设计。
+      // 设计文档只写了 50/50（#8）：不按冷落插队，别让验收时把随机行为误当成设计。
       const chooseDiary = Math.random() < 0.5
       if (chooseDiary) {
         wakePath = 'diary'

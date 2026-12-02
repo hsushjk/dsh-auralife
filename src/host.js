@@ -16,7 +16,6 @@ import { createWishes } from './life/wishes.js'
 import { createDrive } from './life/drive.js'
 import { createSelf } from './life/self.js'
 import { createChemistry } from './life/chemistry.js'
-import { createEnergy } from './life/energy.js'
 import { createAlarm } from './life/alarm.js'
 import { createSleep } from './life/sleep.js'
 import { findGapSentence } from './life/gap.js'
@@ -106,11 +105,9 @@ export function apply(ctx) {
   organHost.loadSelfMade().catch((e) => log.warn('自举器官加载出错：' + e.message))
   const life = createLife({ getConfig, log: logger.child('life') })
   const chemistry = createChemistry({ life, log: logger.child('chemistry') })
-  const energy = createEnergy({ life, getConfig, log: logger.child('energy') })
   const alarm = createAlarm({ life, log: logger.child('alarm') })
   // S4 器官化：把内置器官实例绑进 organ-host，能力清单 + 状态指令由 organ-host 统一聚合注入。
   organHost.bind('chemistry', chemistry)
-  organHost.bind('energy', energy)
   const wishes = createWishes({ getConfig, life, log: logger.child('wishes') })
   wishes.migrateFromMemo()
   const self = createSelf({ life, dsh: ctx, getConfig, log: logger.child('self') })
@@ -210,11 +207,10 @@ export function apply(ctx) {
     tts,
     // 睡眠是硬状态：hub 里判「睡着时被找」要用（#25），getter 延迟取避免循环依赖。
     sleepStage: () => sleep,
-    energy: () => energy,
-    // #7：身体状态（体力/激素/睡眠）不进会话级缓存的能力清单，每轮说话时现取现拼，
+    // #7：身体状态（激素/睡眠）不进会话级缓存的能力清单，每轮说话时现取现拼，
     // 避免 DSH 侧把 systemPrompt.context 的 text() 按会话缓存后一直用旧快照。
     dynamicContext: () => {
-      try { return [energy.contextLine(), chemistry.contextLine?.(), sleep?.contextLine?.()].filter(Boolean).join('\n') } catch { return '' }
+      try { return [chemistry.contextLine?.(), sleep?.contextLine?.()].filter(Boolean).join('\n') } catch { return '' }
     },
     buildTools: (where) => {
       // 内置工具 + 她自己长出来的器官注册的工具（器官闭环：能力不只出现在清单，还能真被调用）。
@@ -332,7 +328,7 @@ export function apply(ctx) {
     onDiary: (text) => memory.extractDiary(text),
   })
   const azoneSocial = createAzoneSocial({ getConfig, hub, log: logger.child('azone'), memory, azone, botName: () => life.load().identity?.name || cfg.botName || 'AuraLife', emit: (type, payload) => web.emit(type, payload), isSleeping: () => Boolean(sleep?.isSleeping?.()) })
-  drive = createDrive({ getConfig, hub, log: logger.child('drive'), life, wishes, memory, chemistry, self: () => self, alarm: () => alarm, dsh: ctx, isMuted: () => false, emit: (type, payload) => web.emit(type, payload), sleep: () => sleep, energy: () => energy })
+  drive = createDrive({ getConfig, hub, log: logger.child('drive'), life, wishes, memory, chemistry, self: () => self, alarm: () => alarm, dsh: ctx, isMuted: () => false, emit: (type, payload) => web.emit(type, payload), sleep: () => sleep })
 
   // #6/#13：自我不只靠记忆重放长——聊得深/情绪重的时候，她也会想一想「我是什么样的人」。
   // 节流：6 小时内最多反省一次，且同时只跑一个（模型调用不能把聊天卡住）。
@@ -366,7 +362,6 @@ export function apply(ctx) {
   // 睡眠/梦（#18 #24 #25）：硬状态进 state.json（跨进程可见），梦在睡眠 1/3、2/3 处各做一次。
   sleep = createSleep({
     life,
-    energy,
     chemistry,
     dsh: ctx,
     getConfig,
@@ -406,7 +401,6 @@ export function apply(ctx) {
   ctx.effect(() => {
     const off = ctx.on('agent/request', async (_payload, next) => {
       const current = await next()
-      // 体力不在这里扣：按模型请求扣会被工具调用放大（一轮 3~5 次），改到 turn/start 每轮一次。
       let chem
       try { chem = chemistry.peek() } catch { return current }
       let temperature
@@ -448,7 +442,6 @@ export function apply(ctx) {
   ctx.effect(() => ctx.interval(safe(() => azoneSocial.tick(), '空间互动'), 60_000), 'auralife: 空间互动')
   ctx.effect(() => ctx.interval(safe(() => memory.tick(), '记忆巩固'), 60_000), 'auralife: 记忆巩固')
   ctx.effect(() => ctx.interval(safe(() => chemistry.tick(), '内分泌衰减'), 60_000), 'auralife: 内分泌衰减')
-  ctx.effect(() => ctx.interval(safe(() => energy.tick(), '能量恢复'), 60_000), 'auralife: 能量恢复')
   // 内分泌不能只在用户开口时才动。她主动搭话后主人一直不理 → 30 分钟后记一次「被冷落」。
   // （用户不回话时 drive.tick 不再评估，激素若没有这条就会永远只按半衰漂。）
   ctx.effect(() => ctx.interval(safe(() => {
@@ -476,7 +469,7 @@ export function apply(ctx) {
     return { dshVersion, node: process.version, platform: process.platform, arch: process.arch }
   }
 
-  web.register(ctx, { hub, azone, stickers, memory, drive, imageGen, listModels, azoneSocial, logger, asrInfo: tts.asrInfo, rebindPort: () => web.listenPort(), self, life, wishes, organHost, chemistry, energy, alarm, sleep, hostInfo })
+  web.register(ctx, { hub, azone, stickers, memory, drive, imageGen, listModels, azoneSocial, logger, asrInfo: tts.asrInfo, rebindPort: () => web.listenPort(), self, life, wishes, organHost, chemistry, alarm, sleep, hostInfo })
 
   ctx.effect(() => {
     web.listenPort()

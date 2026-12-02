@@ -6,7 +6,7 @@ import { readJson, dataDir } from '../../core/store.js'
 
 export function register(router, ctx) {
   const { json, readBody, requireOwner, getConfig, setConfig, publicConfig, ownerInfo, log, VERSION, deps } = ctx
-  const { hub, azone, drive, azoneSocial, memory, logger, asrInfo, listModels, self, life, wishes, chemistry, energy, alarm, sleep, hostInfo } = deps
+  const { hub, azone, drive, azoneSocial, memory, logger, asrInfo, listModels, self, life, wishes, chemistry, alarm, sleep, hostInfo } = deps
 
   router.add('GET', 'api/config', async (req, res) => {
     const me = requireOwner(req, res); if (!me) return
@@ -57,7 +57,6 @@ export function register(router, ctx) {
     return json(res, {
       ok: true,
       chemistry: chemistry ? chemistry.state() : null,
-      energy: energy ? energy.state() : null,
       wishes: wishes.list(),
       self: self ? self.list() : null,
       pressure: life.pressure(Date.now()),
