@@ -11,6 +11,8 @@ import { mimeOf } from '../core/image.js'
 import { createHistory, SEGMENT_LIMIT, DEFAULT_KEEP_DAYS } from './history.js'
 import { createPromptSink } from '../core/prompt-sink.js'
 import { quoteOfMessage, resolveQuote } from './quote.js'
+import { wrapBody, wrapNotice, wrapNoticeContent, extractUserText } from './envelope.js'
+import { nowLine } from '../core/time.js'
 import { initTurnText, initTurnLedger, rememberTurnText, takeTurnText, markSettledTurn } from './turn-text.js'
 
 const WORKSPACE_DIR = process.env.AURALIFE_WORKSPACE || join(homedir(), 'AuraLife', 'chats')
@@ -21,8 +23,9 @@ const MAX_TYPING_HOLD_MS = 60 * 1000
 const MERGE_MAX_SEC = 8 // 连发合并的最长窗口（内置，用户不可调）
 const ROTATE_RATIO = 0.85 // 估算用量超过窗口 85% 就归档旧会话、开新会话
 const ROTATE_FIXED_TOKENS = 2000 // 平台固定开销估算（系统提示+工具定义+注入上下文）
-// 窗口不再按模型名查表：表里没有的模型（比如 qwen-token-plan-cn/deepseek-v4.1-flash-1017）
-// 会一路落到 64K 兜底，把 1M 窗口算成 528%。现在只读平台给的 contextWindow，读不到就当未知。
+const FLUSH_RETRY_MAX = 3 // 交付失败重投上限，避免死循环
+// 窗口只读平台给的 contextWindow，读不到就当未知；不按模型名查表兜底——
+// 查表落到 64K 兜底会把 1M 窗口算成 528%。
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const sessionKey = (id) => String(id || '').replace(/^session-/, '')
@@ -32,10 +35,17 @@ export function createHub({
   onActivity, isMuted, moodEffects, emit, getModelPreference, sleepStage,
 }) {
   // sleepStage 在 host 里创建顺序靠后：用 getter 延迟取，避免循环依赖。
-  // 注意：注入的是「睡眠器官」的 getter，名字不能叫 sleep——会遮蔽模块级的 delay 语义（B）。
+  // 注入的是「睡眠器官」的 getter，命名不能是 sleep，避免和模块级延时函数 delay 语义混淆。
   const sleepOf = () => (typeof sleepStage === 'function' ? sleepStage() : sleepStage)
   const chatlogDir = () => dataDir('chatlog')
   const sessionsFile = () => dataDir('sessions.json')
+  const usersFile = () => dataDir('users.json')
+  // 目标用户是否存在，以 users.json 为准（owner 或某个 guest-<id>）。
+  function userExists(subject) {
+    const u = readJson(usersFile(), () => ({ owner: null, guests: {} }))
+    if (subject === 'owner') return Boolean(u.owner)
+    return Boolean(u.guests && u.guests[subject])
+  }
   const history = createHistory({
     log,
     emit: (type, payload) => emit?.(type, payload),
@@ -68,7 +78,7 @@ export function createHub({
   let liveWindow = 0 // DSH 平台真实窗口：session/event 里 request/context 事件带 contextWindow（如 1M）
   let liveModel = ''
 
-  // #17：stats 要落盘，不然面板的 turns/messages/voice 一重启就归零。写盘做 2 秒防抖。
+  // stats 落盘（2 秒防抖），否则面板的 turns/messages/voice 一重启就归零。
   const statsFile = () => dataDir('stats.json')
   let stats = (() => {
     try {
@@ -99,7 +109,7 @@ export function createHub({
       await writeJson(statsFile(), base)
       stats = base
     }, { staleMs: 10000, timeoutMs: 5000 }).catch((error) => {
-      // 拿不到锁就把增量放回去，下一轮再试，绝不丢数。
+      // 拿不到锁就把增量放回去，下一轮再试，不丢数。
       for (const k of keys) statsPending[k] = (statsPending[k] || 0) + pending[k]
       log.warn('统计落盘失败：' + (error?.message || error))
     })
@@ -115,14 +125,13 @@ export function createHub({
   let lastChatAt = 0
   let lastOwnerChatAt = 0
   let lastBotToOwner = null
-  // 已读不回（#19）：看到但此刻不想/不能回的消息先记着；drive 过几分钟来补一句。
-  // #47：以前只活在这个进程的内存里——drive 跑在另一个进程/重启后就再也补不上。
-  // 现在落盘到 data/pending-reply.json，跨进程读；认领时用锁 + claimedAt 防两个进程各补一遍。
+  // 已读不回：看到但此刻不回的消息先落盘到 data/pending-reply.json，drive 过几分钟来补。
+  // 跨进程共享：认领时用锁 + claimedAt，防止两个进程各补一遍。
   let pendingReply = null
   const pendingFile = () => dataDir('pending-reply.json')
-  // A2：写盘必须进 pending-reply 锁（和 takePendingReply 的认领写共用一把锁），
-  // 否则两进程各自整份写，claimedAt 会被覆盖成 null → 同一条漏补/重复补。
-  // 写盘排队串行；认领前先等这条链，保证本进程「刚记下」的消息不会读到旧盘。
+  // 写盘必须进 pending-reply 锁（和 takePendingReply 的认领写共用一把锁），
+  // 否则两进程各自整份写，claimedAt 会被覆盖回 null，同一条漏补/重复补。
+  // 写盘排队串行；认领前先等这条链，保证本进程刚记下的消息不会读到旧盘。
   let pendingWriteChain = Promise.resolve()
   function persistPendingReply(p) {
     pendingReply = p || null
@@ -143,13 +152,13 @@ export function createHub({
   const promptSink = createPromptSink({ log })
   const mood = () => (typeof moodEffects === 'function' ? moodEffects() : null) || { sticker: 1, voice: 1, delay: 1, chatty: 1 }
 
-  // 多进程下每个进程都跑一份插件，sessions.json 的读写要进锁，防互相覆盖丢会话映射。
-  // 读路径不再进锁：writeJson 走「暂存文件 + rename」原子替换，读到的永远是完整 JSON；
-  // 锁只串行化写，避免异步锁把同步读接口（sessions()）也拖成 Promise。
+  // 多进程下每个进程都跑一份插件，sessions.json 的写要进锁，防互相覆盖丢会话映射。
+  // 读不进锁：writeJson 用「暂存文件 + rename」原子替换，读到的永远是完整 JSON；
+  // 锁只串行化写，避免把同步读接口 sessions() 也拖成 Promise。
   function map() { return readJson(sessionsFile(), () => ({ chats: {} })) }
   // 读-改-写必须在同一把锁里完成：先读盘 → 改一条 → 整份写回。
-  // 以前是「锁外读快照、只锁写」，两个进程同时开新会话时后写的那个会用旧快照覆盖掉前一个，
-  // 映射一丢就落到重建会话。所有写入口都必须 await 这个函数。
+  // 锁外读快照、只锁写的话，两个进程同时开新会话，后写的会用旧快照覆盖掉前一个，映射丢失就落到重建会话。
+  // 所有写入口都必须 await 这个函数。
   function updateMap(mutator, opts = {}) {
     return lockAndRun('sessions', () => {
       const m = readJson(sessionsFile(), () => ({ chats: {} }))
@@ -163,10 +172,10 @@ export function createHub({
   // 兼容旧调用：整体替换 chats（确认场景用；正常路径用 updateMap）
   async function saveMap(m) { await updateMap((disk) => { disk.chats = (m && m.chats) || {} }) }
 
-  // —— 上下文兜底估算用量，接近上限就把旧会话归档、开新会话 ——
+  // 上下文兜底估算用量，接近上限就把旧会话归档、开新会话。
   // 窗口只认平台给的数：手动配置 chat.contextWindow > tokenMeter 现读的 contextWindow
   // > session/event 里 request/context 带出的 liveWindow > agentDefaultModel 选中项的 contextWindow。
-  // 全都拿不到就返回 0 =「未知」，绝不拿默认值顶上（以前拿错的 64K 会把 1M 窗口算成 528%）。
+  // 全都拿不到返回 0 = 未知；不拿默认值顶上，错的 64K 会把 1M 窗口算成 528%。
   function contextWindow(session) {
     const cfgWin = Number(getConfig().chat?.contextWindow)
     if (Number.isFinite(cfgWin) && cfgWin > 0) return cfgWin
@@ -181,8 +190,8 @@ export function createHub({
     return 0
   }
 
-  // 平台真读数：dsh-token-meter 的 contextPressure(session) 同时给 pressureTokens 与 contextWindow
-  // （跟 dsh-context 面板同源）。分子分母同源，读不到就返回 null，绝不拿估算顶上。
+  // 平台真实读数：dsh-token-meter 的 contextPressure(session) 同时给出 pressureTokens 与 contextWindow，
+  // 与 dsh-context 面板同源。分子分母同源，读不到就返回 null，不拿估算顶上。
   function pressureFromMeter(session) {
     try {
       const meter = dsh.get('tokenMeter')
@@ -237,7 +246,7 @@ export function createHub({
     const win = contextWindow(sess)
     const real = usageReal.get(chatId)
     const fresh = real && now - real.t < 30 * 60_000 ? real : null
-    // 兜底估算只算「本会话开始之后」的消息，避免老对话把窗口用量算虚高、提前轮换（用户指出过这一点）。
+    // 兜底估算只算本会话开始之后的消息，避免老对话把窗口用量算虚高、提前轮换。
     const entry = map().chats[chatId]
     const startedAt = Number(entry && entry.createdAt) || 0
     // 系统轮（空间互动、日记、自驱这类）不往聊天分片里写消息，bytesSince 永远是 0，
@@ -255,13 +264,13 @@ export function createHub({
       tokens = Math.round(history.bytesSince(chatId, startedAt) * 0.4) + ROTATE_FIXED_TOKENS
       source = 'estimate'
     }
-    // 窗口未知时 ratio 给 null，面板显示「窗口未知」，不编一个百分比出来。
+    // 窗口未知时 ratio 为 null，面板显示「窗口未知」，不虚构百分比。
     const u = { t: now, tokens, window: win, ratio: win > 0 ? Math.round((tokens / win) * 1000) / 10 : null, source }
     usageCache.set(chatId, u)
     return u
   }
 
-  // C：上下文轮换只换 session，不动聊天记录——不在 DSH 自己的截断之外另造一套窗口管理。
+  // 上下文轮换只换 session，不动聊天记录；不在 DSH 自身截断之外另造一套窗口管理。
   async function rotateIfNeeded(chat, opts = {}) {
     // 聊天轮默认不碰系统轮（它们由 runSystemTurn 自己显式传 system:true 才轮换）。
     if (chat.system && !opts.system) return false
@@ -329,7 +338,7 @@ export function createHub({
       // sweep/splitCurrent 拿着历史锁搬大目录时，append 可能等到超时——不能让消息直接丢。
       log.warn(`${chatId} 历史写入失败：` + (error?.message || error))
     }
-    emit?.('message', { chatId, message: msg })
+    if (msg) emit?.('message', { chatId, message: msg })
     history.touch(chatId)
     return msg
   }
@@ -436,8 +445,8 @@ export function createHub({
     return true
   }
 
-  // 模型选择优先级：她自己挑的（state.json.model）> 主人配的（config.model）。
-  // 她想换模型就换，主人配的是「出厂默认」，她的选择是「她自己的主意」。
+  // 模型选择优先级：agent 自选的（state.json.model）> 主人配置的（config.model）。
+  // 主人配置是出厂默认，agent 自选覆盖它。
   function modelSel() {
     const pref = getModelPreference?.()
     if (pref && pref.provider && pref.model) return pref
@@ -480,8 +489,7 @@ export function createHub({
     if (prev) for (const d of prev.disposers) { try { d() } catch {} }
     const disposers = []
     // 插件热重载后，老实例挂在同一个 agent 上的注册还在，新实例挂不上也拿不到它的 disposer。
-    // 这种情况不是错误：生效的是老那份，等 DSH 清掉 effect 自然会消失。按 info 记一句跳过就行，
-    // 别每轮刷一屏 warn 把日志糊住。
+    // 这不是错误：生效的是老那份，等 DSH 清掉 effect 自然消失；按 info 记一条跳过，不要刷 warn 糊满日志。
     const duplicate = (e) => /already registered in this scope/.test(String((e && e.message) || ''))
     for (const tool of tools) {
       try {
@@ -499,7 +507,9 @@ export function createHub({
         text: () => {
           const rot = rotatedChats.get(chat.chatId)
           const note = rot ? `（这是第 ${rot.n + 1} 段会话：之前的对话原文已归档到本地，你记得的事都在记忆里，接着聊就行，不用重提归档这件事。）` : ''
-          return [note, ...(contextProviders || []).map((p) => p({ chat, sessionId }))].filter(Boolean).join('\n\n')
+          // 时间、身体状态、昨夜梦这些是「背景」，不塞进对方的消息里。
+          const dyn = (() => { try { return String(dynamicContext?.() || '').trim() } catch { return '' } })()
+          return [note, nowLine(), ...(contextProviders || []).map((p) => p({ chat, sessionId })), dyn].filter(Boolean).join('\n\n')
         },
       })
       if (typeof d === 'function') disposers.push(d)
@@ -516,8 +526,8 @@ export function createHub({
     const preset = presetForChat(cfg, chat)
     const reg = dsh.workspaceRegistry || dsh.get('workspaceRegistry')
     let entry = map().chats[chat.chatId]
-    // #10：改权限不该重置会话——level 只是聊天档位（工具是否给全靠 isOwner），
-    // 真正影响会话的是 preset；档位变了就原地更新，不换 sessionId、不清上下文。
+    // 改权限不重置会话：level 只是聊天档位（工具是否给全靠 isOwner），真正影响会话的是 preset。
+    // 档位变了就原地更新，不换 sessionId、不清上下文。
     if (entry && entry.level !== level) {
       entry.level = level
       try {
@@ -541,7 +551,7 @@ export function createHub({
     try {
       agent = await resolveAgent(entry.sessionId)
     } catch (e) {
-      // #11：宿主抖一下（模型报错、锁超时）不等于会话没了；先确认它还活着再决定，别当场失忆。
+      // 宿主抖一下（模型报错、锁超时）不等于会话没了：先确认它还活着再决定是否重建。
       if (await sessionAlive(entry.sessionId).catch(() => false)) {
         try {
           await new Promise((r) => setTimeout(r, 250))
@@ -559,8 +569,8 @@ export function createHub({
       await updateMap((m) => { m.chats[chat.chatId] = entry })
       agent = await resolveAgent(entry.sessionId)
     }
-    // 模型选择真正做到「变了才切、切完才写」：正常每轮 0 次 sessions 锁，
-    // 换模型 1 次，新建会话 2 次（创建 + 模型）。以前每轮固定 3 次整份写，锁超时会直接打断回复。
+    // 模型选择只在变化时切换并落盘：正常每轮 0 次 sessions 锁，换模型 1 次，新建会话 2 次（创建 + 模型）。
+    // 每轮固定整份写会把锁超时的风险放大成打断回复。
     const mk = modelKey()
     if (entry.modelKey !== mk) {
       await applyModel(agent)
@@ -600,9 +610,12 @@ export function createHub({
   async function sendSticker(chatId, query, opts = {}) {
     const lib = stickers.library().items
     let item = query && typeof query === 'object' ? query : stickers.match(query)
-
-    if (!item && lib.length) item = lib[Math.floor(Math.random() * lib.length)]
-    if (!item) { log.debug('表情库是空的，跳过表情'); return false }
+    // 匹配不到就别随机挑一张（发错情绪更糟），库空/没匹配都退回 emoji 文本。
+    if (!item) {
+      const emoji = stickers.emoji ? stickers.emoji(query) : '💬'
+      log.debug?.(`${chatId}：表情${query ? '「' + query + '」' : ''}匹配失败，改用 emoji ${emoji}`)
+      return sendText(chatId, emoji, opts)
+    }
 
     await appendMessage(chatId, { who: 'bot', text: '[表情]', kind: 'sticker', sticker: item.md5, name: item.name || '', caption: item.name || '', mark: 'sticker', ...(opts.quote ? { quote: opts.quote } : {}) })
     try { await stickers.markUsed?.(item.md5) } catch (error) { log.warn('表情使用计数落盘失败：' + (error?.message || error)) }
@@ -636,9 +649,8 @@ export function createHub({
     } catch (e) { log.warn('文件发不出去：' + e.message); return false }
   }
 
-  // 半醒窗口（drowsy/dream_wake）里又聊了一句 → 只记一笔「最近还有往来」，
-  // 回睡交给 sleep.tick：最后一次往来之后再过 10 分钟才收窗口（#27）。
-  // 沉默、空回复也算聊过（否则她只输出 [沉默] 时窗口会一直挂着）。
+  // 半醒窗口（drowsy/dream_wake）里又聊了一句：只记一笔最近往来时间，回睡交给 sleep.tick，
+  // 最后一次往来 10 分钟后才收窗口。沉默、空回复也算聊过，否则只输出 [沉默] 时窗口会一直挂着。
   async function wakeWindowDone() {
     try {
       const s = sleepOf()
@@ -661,8 +673,7 @@ export function createHub({
       if (spoken && spoken.length <= 300) items = [{ kind: 'voice', value: spoken, ...(replying ? { replyTo: replying } : {}) }, ...items.filter((i) => i.kind !== 'text')]
     }
     const texts = items.filter((i) => i.kind === 'text')
-    // 语音/表情不再随机Ta 想用语音就自己在回复里写 <voice>，想发表情就写 <sticker>，
-    // 或用户要求语音（opts.wantVoice）。概率抽签对数字生命是机械行为，已删。
+    // 语音/表情不随机抽签触发：模型在回复里写 <voice> / <sticker> 自选，或用户要求语音（opts.wantVoice）。
     for (let i = 0; i < items.length; i++) {
       const it = items[i]
       // <reply/>：引用对方刚发的那条；<reply:id>：按 id（支持前 8 位）找历史消息
@@ -679,7 +690,7 @@ export function createHub({
       else if (it.kind === 'image') await sendImage(chatId, it.value, withQuote)
       else if (it.kind === 'file') await sendFile(chatId, it.value, it.name, withQuote)
       if (i < items.length - 1) {
-        // B：这里必须是延时函数，不是睡眠器官 getter。顺手记实际间隔，出问题能当场看到。
+        // 这里必须是延时函数，不是睡眠器官 getter；顺手记实际间隔，便于排查。
         const gap = bubbleDelay(items[i + 1].kind === 'text' ? items[i + 1].value : '') * mood().delay
         const startedAt = Date.now()
         await delay(gap)
@@ -687,21 +698,21 @@ export function createHub({
       }
     }
     logChat(chatId, 'bot', items.map((i) => (i.kind === 'text' || i.kind === 'voice' || i.kind === 'file' ? i.value : `[${i.kind}]`)).join(' '))
-    // 统计面板的「轮次」：以前全仓库没人 bump('turns')，所以永远是 0。真正发出去一轮记一次
-    // （silent 的「不说话」在上面已经提前 return，不算轮次）。
+    // 统计面板的「轮次」：真正发出去一轮记一次；silent 的「不说话」已提前 return，不算轮次。
     bump('turns')
     lastChatAt = Date.now()
     const ownerChat = isOwner(cfg, chatId)
     if (ownerChat) lastBotToOwner = { at: Date.now(), text: items.filter((i) => i.kind === 'text' || i.kind === 'voice').map((i) => i.value).join('\n') }
     // 附带 userId/level：宿主侧靠它区分「主人会话」和「客人会话」（器官自举只允许主人触发）。
-    onActivity?.({ kind: 'out', chatId, reply: text, userText: opts.userText || '', userId: ownerChat ? OWNER_ID : chatId, level: ownerChat ? 'full' : 'social' })
-    // 被叫醒后的「暂时醒着」：聊完这一轮自动回睡（#25）。
+    onActivity?.({ kind: 'out', chatId, reply: text, userText: opts.userText || '', speakUp: Boolean(opts.speakUp), userId: ownerChat ? OWNER_ID : chatId, level: ownerChat ? 'full' : 'social' })
+    // 被叫醒后的「暂时醒着」：聊完这一轮自动回睡。
     await wakeWindowDone()
     return { silent: false, sent: items.length }
   }
 
   async function deliverTo(target, text) {
     const chatId = String(target).replace(/^private:/, '')
+    if (!userExists(chatId)) return false
     await deliver(chatId, text, {})
     return true
   }
@@ -711,7 +722,7 @@ export function createHub({
     return message.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n').trim()
   }
 
-  // B7：正常轮次靠 turn/end 收 typing；万一 turn/end 丢了，不能让它永远转圈。
+  // 正常轮次靠 turn/end 收 typing；turn/end 丢了也要超时兜底，不能永远转圈。
   const TYPING_MAX_MS = 10 * 60_000
   const typingTimers = new Map()
   function startTyping(chatId) {
@@ -762,10 +773,10 @@ export function createHub({
     if (event.type === 'assistant/message') {
       const d = event.data || {}
       if (d.interrupted) return
-      // C：平台自带本步真实 usage（inputTokens 含上下文），轮换判断用它，别再按字节数估。
+      // 平台自带本步真实 usage（inputTokens 含上下文），轮换判断用它，不按字节数估。
       if (d.usage) {
-        // C13：平台字段名没有写进本地 DSH 类型声明，按常见几种形态兜底；
-        // 认不出来时只 warn 一次，别静默永远退回估算。
+        // 平台 usage 字段名没有写进本地 DSH 类型声明，按常见几种形态兜底；
+        // 认不出来时 warn 一次，不能静默退回估算。
         const us = d.usage
         const cand = [
           Number(us.totalTokens), Number(us.total),
@@ -800,15 +811,16 @@ export function createHub({
       const sysTimedOut = Boolean(st.systemTimedOut)
       const wantVoice = Boolean(st.wantVoice)
       const lastText = st.lastText || ''
+      const wasNotice = Boolean(st.lastWasNotice)
       if (st.sysTimer) { clearTimeout(st.sysTimer); st.sysTimer = null }
       st.text = ''
       st.senders = new Set()
       st.system = null
       st.systemTimedOut = false
       st.wantVoice = false
+      st.lastWasNotice = false
       // 超时的那一轮晚到的 turn/end：system 已被超时回调清空，直接丢弃，不能走正常发货分支。
       if (sysTimedOut) {
-        // 超时回调已经处理过这一轮；晚到的 turn/end 直接丢弃。
         log.debug?.(`${chatId}：超时轮次晚到的 turn/end 已忽略`)
         return
       }
@@ -825,7 +837,7 @@ export function createHub({
         return
       }
       if (!text) { wakeWindowDone().catch(() => {}); return release(chatId) }
-      deliver(chatId, text, { wantVoice, userText: lastText })
+      deliver(chatId, text, { wantVoice, userText: lastText, speakUp: wasNotice })
         .catch((e) => log.warn('发送出错：' + e.message))
         .finally(() => release(chatId))
     }
@@ -862,12 +874,14 @@ export function createHub({
     if (isOwner(cfg, userId)) lastOwnerChatAt = Date.now()
     onActivity?.({ kind: 'in', chatId, text: text || '[语音]', userId, nickname })
     const content = []
-    // 引用要放进模型能看到的上下文里：否则她只看到对方这句，不知道自己被“引用”的那句是什么。
+    const notice = (text) => content.push({ type: 'text', text: wrapNotice(text) })
+    let bodyBlock = null
+    // 引用要放进模型能看到的上下文里：否则模型只看到对方这句，不知道被引用的原话是什么。
     if (quoted) {
-      content.push({ type: 'text', text: `【对方引用了一条消息${quoted.who === 'bot' ? '（你之前说的）' : ''}（id=${quoted.id.slice(0, 8)}）：「${quoted.text}」】` })
+      notice(`对方引用了一条消息${quoted.who === 'bot' ? '（你之前说的）' : ''}（id=${quoted.id.slice(0, 8)}）：「${quoted.text}」`)
     }
-    // 语音转录结果要留给下面的「睡着先记着」分支：以前 heard 只在 if 块里活着，
-    // pendingReply 只能拿到「[语音]」占位符，醒来补回时模型不知道对方说了什么。
+    // 语音转录结果要留给下面的「睡着先记着」分支：否则 pendingReply 只能拿到「[语音]」占位符，
+    // 醒来补回时模型不知道对方说了什么。
     let voiceHeard = ''
     if (voice && voice.data) {
 
@@ -888,7 +902,9 @@ export function createHub({
       }
       if (heard) {
         voiceHeard = heard
-        content.push({ type: 'text', text: `【对方发来一条语音（约 ${Math.round(voice.dur || 0)} 秒），转成文字是：${heard}】` })
+        notice(`对方发来一条语音（约 ${Math.round(voice.dur || 0)} 秒），正文是转成文字的话`)
+        bodyBlock = { type: 'text', text: heard }
+        content.push(bodyBlock)
 
         const last = history.last(chatId)
         if (last && last.kind === 'voice' && !last.heard) {
@@ -898,12 +914,15 @@ export function createHub({
         logChat(chatId, nickname || userId, `[语音] ${heard}`, userId)
       } else {
 
-        content.push({ type: 'text', text: `[对方发来一条 ${Math.round(voice.dur || 0)} 秒的语音，这段没转成文字，只听到声音]` })
+        notice(`对方发来一条 ${Math.round(voice.dur || 0)} 秒的语音，这段没转成文字，只听到声音`)
       }
-    } else if (text) content.push({ type: 'text', text })
+    } else if (text) {
+      bodyBlock = { type: 'text', text }
+      content.push(bodyBlock)
+    }
     if (userSticker) {
 
-      content.push({ type: 'text', text: `【对方发来一张表情包${userSticker.name ? '：' + userSticker.name : ''}，看着接梗，或者也回一个 sticker】` })
+      notice(`对方发来一张表情包${userSticker.name ? '：' + userSticker.name : ''}，看着接梗，或者也回一个 sticker`)
     }
     for (const img of images) {
       content.push({ type: 'image', data: img.data, mediaType: img.mediaType || 'image/png', name: img.name || 'image' })
@@ -933,28 +952,28 @@ export function createHub({
       if (m) lastInbound.set(chatId, m)
       logChat(chatId, nickname || userId, '[文件] ' + name, userId)
       bump('files')
-      // 文本类文件：读出内容给 Ta 看（cap 4000 字）；二进制：只告知收到
+      // 文本类文件：读出内容给模型看（上限 4000 字）；二进制：只告知收到
       let txt = null
       if (/^text\//.test(mime) || /\.(txt|md|markdown|json|csv|log|js|ts|jsx|tsx|py|sh|bat|ini|yml|yaml|xml|html|css|sql|toml|conf|java|c|cpp|h|rs|go)$/i.test(name)) {
         const s = raw.toString('utf8')
         if (s && !/[\u0000-\u0008]/.test(s.slice(0, 2000))) txt = s.slice(0, 4000)
       }
-      content.push({ type: 'text', text: txt
-        ? `【对方发来一个文件「${name}」（${fmtB(bytes)}），内容是：\n${txt}】`
-        : `【对方发来一个文件「${name}」（${fmtB(bytes)}），我看不了里面的内容，只能先记下文件名】` })
+      notice(txt
+        ? `对方发来一个文件「${name}」（${fmtB(bytes)}），内容是：\n${txt}`
+        : `对方发来一个文件「${name}」（${fmtB(bytes)}），我看不了里面的内容，只能先记下文件名`)
     }
     bump('messages')
-    // 睡着时被找（#25）：第一句不搭理，第二句（10 分钟内）才懵懂回一句；
-    // 不想回的消息先记着，过几分钟 drive 会来补（#19）。
+    // 睡着时被找：第一句不搭理，第二句（10 分钟内）才回一句；
+    // 不回的消息先记着，过几分钟 drive 会来补。
     try {
       const inbound = (await sleepOf()?.noteInbound?.(Date.now(), { chatId, level })) || null
       if (inbound?.action === 'ignore') {
         bump('read_no_reply')
-        // #5：只有主人在睡着时被找才值得补；客人的消息没有 catchup 会认领它，
-        // 落盘只会把上一条还没补的主人消息挤掉——别记，直接算了。
+        // 只有主人在睡着时被找才值得补：客人的消息没有 catchup 认领，
+        // 落盘只会把上一条还没补的主人消息挤掉，所以不记。
         if (chatId === OWNER_ID) {
-          // 语音：带上转录（没有转录才退回占位符），醒来 catchup 才补得对。
-          // 引用了谁也要写进去，不然补回时只看到“回我一句”，不知道在回哪条。
+          // 语音带上转录（没有转录才退回占位符），醒来 catchup 才补得对。
+          // 引用了谁也要写进去，不然补回时只知道要回一句，不知道在回哪条。
           const quotedPrefix = quoted ? `[引用「${quoted.text.slice(0, 40)}」] ` : ''
           const seen = quotedPrefix + (text || (voiceHeard ? `[语音] ${voiceHeard}` : voice ? '[语音]' : sticker ? '[表情]' : '[消息]'))
           pendingReply = { chatId, at: Date.now(), text: seen, userId, level, ...(voiceHeard ? { heard: voiceHeard } : {}) }
@@ -963,7 +982,7 @@ export function createHub({
         log.info(`${chatId}：她睡着了，这条先不搭理`)
         return
       }
-      if (inbound?.action === 'wake' && inbound.hint) content.push({ type: 'text', text: inbound.hint })
+      if (inbound?.action === 'wake' && inbound.hint) notice(inbound.hint)
     } catch (error) {
       log.warn('睡眠门禁出错：' + (error?.message || error))
     }
@@ -971,12 +990,14 @@ export function createHub({
     if (chatId === OWNER_ID) persistPendingReply(null)
     if (!cfg.enabled) return
     if (content.length === 0) return
+    // 只有这里才是「对方真正说的话」，用信封圈起来，跟系统说明分开。
+    if (bodyBlock) bodyBlock.text = wrapBody(bodyBlock.text)
     enqueue(chat, content, userId, wantVoice)
   }
 
-  // 给 drive 用：取一条「该补一句」的未回消息（默认 5 分钟前、1 小时内，只补主人的）。
-  // #30：没有最大过期会出荒唐事——凌晨被吞的消息，早上还被当成「刚才那条」补回来。
-  // #47：改成异步、跨进程（落盘 + 锁内认领）；认领后写 claimedAt，5 分钟内别的进程不会再补一遍。
+  // 给 drive 用：取一条该补的未回消息（默认 5 分钟前、1 小时内，只补主人的）。
+  // 必须有最大过期时间：凌晨没补的消息，不能到早上还被当成刚发的补回来。
+  // 跨进程：落盘 + 锁内认领，认领后写 claimedAt，5 分钟内别的进程不会重复补。
   async function takePendingReply(now = Date.now(), minAgeMs = 5 * 60_000, maxAgeMs = 60 * 60_000) {
     const usable = (p) => {
       if (!p || typeof p !== 'object') return null
@@ -985,7 +1006,7 @@ export function createHub({
       return p
     }
     try {
-      // 先等本进程挂起的落盘写完，避免读到旧盘（A2）。
+      // 先等本进程挂起的落盘写完，避免读到旧盘。
       try { await pendingWriteChain } catch {}
       return await lockAndRun('pending-reply', () => {
         const disk = readJson(pendingFile(), () => null)
@@ -1043,7 +1064,7 @@ export function createHub({
       else if (c.type === 'image') p.images.push(c)
     }
     p.wantVoice = p.wantVoice || wantVoice
-    // 连发合并强制开多条消息合并成一条回，最多等 MERGE_MAX_SEC 秒。
+    // 连发合并：多条消息并成一条回复，最长等 MERGE_MAX_SEC 秒。
     const mergeDelay = Math.min((cfg.merge?.waitSec ?? 2.5) * 1000, MERGE_MAX_SEC * 1000)
 
     const schedule = () => {
@@ -1082,7 +1103,7 @@ export function createHub({
     const p = pending.get(chatId)
     if (!p) return
     if (isBusy(chatId)) { waiting.add(chatId); return }
-    pending.delete(chatId)
+    pending.delete(chatId) // 先出队；失败时在 catch 里带重试次数放回，避免重复推送
     if (p.timer) clearTimeout(p.timer)
     const content = [{ type: 'text', text: p.texts.join('\n') }, ...p.images]
     const firstSender = [...p.senders][0] || ''
@@ -1092,12 +1113,33 @@ export function createHub({
     } catch (e) {
       bump('errors')
       log.warn('pushToSession 出错：' + e.message)
+      // 交付失败：消息已落盘历史，但不能从上下文队列里丢。带上限重新入队，避免死循环。
+      const retries = (p.retries || 0) + 1
+      if (retries <= FLUSH_RETRY_MAX) {
+        const cur = pending.get(chatId)
+        if (cur && cur !== p) {
+          // 期间有新消息进来：把失败的这批并回去（旧内容在前），重试次数取较大值。
+          cur.texts = [...p.texts, ...cur.texts]
+          cur.images = [...p.images, ...cur.images]
+          for (const s of p.senders) cur.senders.add(s)
+          cur.wantVoice = cur.wantVoice || p.wantVoice
+          cur.retries = Math.max(cur.retries || 0, retries)
+        } else {
+          p.retries = retries
+          pending.set(chatId, p)
+        }
+        const q = pending.get(chatId)
+        if (q.timer) clearTimeout(q.timer)
+        q.timer = setTimeout(() => flush(chatId), 1000 * retries)
+      } else {
+        log.warn(`${chatId} 交付失败已达上限（${FLUSH_RETRY_MAX} 次），放弃重投：消息已落盘历史`)
+      }
       release(chatId)
     }
   }
 
   function release(chatId) {
-    stopTyping(chatId) // B7：超时强制放开时也别让「正在输入」挂着
+    stopTyping(chatId) // 超时强制放开时也要收起「正在输入」
     busy.delete(chatId)
     busyTurn.delete(chatId)
     const t = busyTimers.get(chatId)
@@ -1123,15 +1165,17 @@ export function createHub({
     let st = turnState.get(key)
     if (!st) { st = { lastTurn: -1, text: '', senders: new Set(), lastText: '', prevText: '', turnText: initTurnText(), ledger: initTurnLedger() }; turnState.set(key, st) }
     if (senderId) st.senders.add(senderId)
-    const textPart = (content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')
+    const textPart = opts.notice
+      ? (content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim()
+      : (content || []).filter((c) => c.type === 'text').map((c) => extractUserText(c.text)).filter(Boolean).join('\n').trim()
     if (textPart) { st.prevText = st.lastText; st.lastText = textPart }
     if (opts.wantVoice) st.wantVoice = true
     if (opts.extraSenders) for (const u of opts.extraSenders) st.senders.add(u)
-    // #7：每轮说话前把「此刻的身体状态」当场拼进去（不依赖 systemPrompt.context 的会话缓存）。
-    // 用 user 角色文本包一层，模型只把它当背景，不会当成对方说的话复述出来。
-    const dyn = (() => { try { return String(dynamicContext?.() || '').trim() } catch { return '' } })()
-    const withState = dyn ? [{ type: 'text', text: `【你此刻的身体状态（每轮刷新，不是对方说的，也别说出来）】\n${dyn}` }, ...(content || [])] : content
-    const admitted = await admit(agent, withState)
+    // 系统提醒（自驱、闹钟、睡眠通知）和用户正文用同一种信封分开；身体状态/梦等背景不塞进这里，
+    // 改走 mount() 里的 auralife-context 运行时上下文（每步刷新）。
+    const prepared = opts.notice ? wrapNoticeContent(content) : (content || [])
+    st.lastWasNotice = Boolean(opts.notice)
+    const admitted = await admit(agent, prepared)
     // 提示词记录钩子（契约见 core/prompt-sink.js）：admit 之后的真实内容才算数，
     // 订阅者由器官/插件自己注册，默认没有订阅者 = 什么都不做。
     promptSink.emit({
@@ -1142,17 +1186,23 @@ export function createHub({
       senders: [...st.senders],
       role: 'user',
       blocks: admitted,
-      injected: dyn ? 0 : -1,
+      injected: -1,
     })
     startTyping(chat.chatId)
     try {
       await agent.followup({ id: randomUUID(), role: 'user', content: admitted, source: { kind: SOURCE_KIND } })
+    } catch (error) {
+      // followup 真抛错才收掉「正在输入…」；正常一轮要等 turn/end 再收。
+      // 不能在 finally 里立即收：followup 返回时模型还没回，前端会一闪而过。
+      stopTyping(chat.chatId)
+      throw error // 只有 followup 失败才向上抛触发重投：消息确实没进会话
+    }
+    // flush 只负责把会话刷给模型：followup 成功后消息已进会话历史，flush 失败若也重投，
+    // 会用新 UUID 再追加一条相同消息（重复投递）。这里只记日志，不触发重投。
+    try {
       await dsh.sessions.flush(agent.session)
     } catch (error) {
-      // #15：followup 真抛错才收掉「正在输入…」；正常一轮要等 turn/end 再收。
-      // （7cafde1 曾在这里用 finally 立即收——followup 返回时模型还没回，前端一闪就没了。）
-      stopTyping(chat.chatId)
-      throw error
+      log.warn('会话刷新失败（消息已进会话，不重投）：' + (error?.message || error))
     }
   }
 
@@ -1163,8 +1213,8 @@ export function createHub({
       let timer
       let key = ''
       try {
-        // 系统轮也要管上下文：这类会话（空间互动/日记/自驱）只增不减，以前全靠 DSH 自己截断。
-        // 轮换只归档旧会话、换新会话，不发气泡——跟聊天轮同一套逻辑。
+        // 系统轮也要管上下文：这类会话（空间互动/日记/自驱）只增不减，不能全靠 DSH 自己截断。
+        // 轮换只归档旧会话、换新会话，不发气泡，跟聊天轮同一套逻辑。
         await rotateIfNeeded(chat, { system: true }).catch((e) => log.warn('系统轮上下文轮换失败：' + (e?.message || e)))
         const agent = await agentFor(chat)
         key = sessionKey(agent.session?.id)

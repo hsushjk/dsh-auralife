@@ -25,7 +25,7 @@ export function defineTool({ name, description, properties = {}, required = [], 
 const str = (description) => ({ type: 'string', description })
 const int = (description) => ({ type: 'integer', description })
 
-// 解析「目标时间」为毫秒时间戳：支持 ISO 字符串（Date.parse 能吃的）或 HH:MM（今天该时刻，已过则明天）。
+// 解析「目标时间」为毫秒时间戳：支持 ISO 字符串（Date.parse 可解析的）或 HH:MM（今天该时刻，已过则明天）。
 function resolveAt(s) {
   const iso = Date.parse(s)
   if (Number.isFinite(iso)) return iso
@@ -45,7 +45,6 @@ export function buildTools(deps, { chat, level, sessionId }) {
   const isSystem = Boolean(chat.system)
   const isOwner = chat.userId === OWNER_ID
   const tools = []
-  // （模块开关收窄，工具不再按模块开关消失，只有 imageGen.enabled() 等四个开关管自己。）
 
   if (!isSystem) {
     tools.push(defineTool({
@@ -100,7 +99,7 @@ export function buildTools(deps, { chat, level, sessionId }) {
     }))
   }
 
-  // #4：客人即使被主人开了 full，也只保留「聊天 + 记忆」这些工具；
+  // 客人即使被主人开了 full，也只保留「聊天 + 记忆」这些工具；
   // 改人格/写记忆/替她发消息/装器官这类总闸只对主人本人打开。
   if (level === 'full' && isOwner) {
     tools.push(defineTool({
@@ -192,11 +191,19 @@ export function buildTools(deps, { chat, level, sessionId }) {
             const p = String(provider || '').trim()
             const m = String(model || '').trim()
             if (!p || !m) return { ok: false, message: 'provider 和 model 都要填，先用 list 看有哪些' }
-            life.update((s) => { s.model = { provider: p, model: m, reasoningEffort: String(reasoning_effort || '').trim() || 'low', at: Date.now(), reason: String(reason || '') } }).catch(() => {})
+            try {
+              await life.update((s) => { s.model = { provider: p, model: m, reasoningEffort: String(reasoning_effort || '').trim() || 'low', at: Date.now(), reason: String(reason || '') } })
+            } catch (error) {
+              return { ok: false, message: '没换成功（保存设置失败）：' + (error?.message || error) }
+            }
             return { ok: true, message: `换好了：${p}::${m}，下一句开始用它` }
           }
           if (a === 'clear') {
-            life.update((s) => { s.model = null }).catch(() => {})
+            try {
+              await life.update((s) => { s.model = null })
+            } catch (error) {
+              return { ok: false, message: '没换回去（保存设置失败）：' + (error?.message || error) }
+            }
             return { ok: true, message: '用回主人配的模型了' }
           }
           return { ok: false, message: 'action 只有 list / set / clear' }
@@ -262,7 +269,11 @@ export function buildTools(deps, { chat, level, sessionId }) {
           const d = Math.max(-10, Math.min(10, Number(delta) || 0))
           if (!d) return { ok: false, message: 'delta 要在 -10 到 10 之间且不能是 0' }
           if (!String(reason || '').trim()) return { ok: false, message: '得说清为什么调' }
-          chemistry.event({ [h]: d }, '自己调：' + String(reason).slice(0, 40)).catch(() => {})
+          try {
+            await chemistry.event({ [h]: d }, '自己调：' + String(reason).slice(0, 40))
+          } catch (error) {
+            return { ok: false, message: '没调成（保存身体状态失败）：' + (error?.message || error) }
+          }
           return { ok: true, message: `${h} ${d > 0 ? '+' + d : d}。理由：${reason}` }
         },
       }))

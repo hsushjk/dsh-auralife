@@ -12,6 +12,7 @@ import * as chatRoutes from './routes/chat.js'
 import * as azoneRoutes from './routes/azone.js'
 import * as mediaRoutes from './routes/media.js'
 import * as memoryRoutes from './routes/memory.js'
+import * as backupRoutes from './routes/backup.js'
 import * as voiceRoutes from './routes/voice.js'
 import * as settingsRoutes from './routes/settings.js'
 import * as debugRoutes from './routes/debug.js'
@@ -23,8 +24,7 @@ import {
 const ROOT = fileURLToPath(new URL('../../public/', import.meta.url))
 const PREFIX = '/auralife'
 const SSE_HEARTBEAT_MS = 25e3
-// 前端缓存破坏（「发文件还是不行」排查）：入口资源带进程启动版本号，
-// DSH 重启 = URL 变化 = 浏览器必然重新拉取，不再吃到旧页面/旧 JS。
+// 入口资源带进程启动版本号：重启后 URL 变化，浏览器必然重新拉取。
 const FRONT_VER = Date.now()
 
 const MIME = {
@@ -85,8 +85,8 @@ function stripDataUrl(s) {
 export function createWebServer({ dsh, getConfig, setConfig, publicConfig, log, getConfigForRoutes }) {
   const clients = new Set()
 
-  // #12：SSE 的 token 不该出现在 URL（会进访问日志/Referer/浏览器历史）。
-  // 改成一次性、60 秒有效的 ticket：先 POST /api/stream-ticket（带 Bearer），再拿去开 EventSource。
+  // SSE 的 token 不进 URL（会落进访问日志/Referer/浏览器历史）：先 POST /api/stream-ticket
+  // 换取一次性、60 秒有效的 ticket，再拿去开 EventSource。
   const streamTickets = new Map()
   function pruneTickets(now = Date.now()) {
     for (const [k, v] of streamTickets) if (now - v.at > 60_000) streamTickets.delete(k)
@@ -141,7 +141,7 @@ export function createWebServer({ dsh, getConfig, setConfig, publicConfig, log, 
   function buildRoutes(deps) {
     if (routesReady) return
     const ctx = buildContext(deps)
-    for (const mod of [sessionRoutes, chatRoutes, azoneRoutes, mediaRoutes, memoryRoutes, voiceRoutes, settingsRoutes, debugRoutes]) {
+    for (const mod of [sessionRoutes, chatRoutes, azoneRoutes, mediaRoutes, memoryRoutes, backupRoutes, voiceRoutes, settingsRoutes, debugRoutes]) {
       mod.register(router, ctx)
     }
     routesReady = true
@@ -164,7 +164,7 @@ export function createWebServer({ dsh, getConfig, setConfig, publicConfig, log, 
     const ext = (file.match(/\.[a-z0-9]+$/i) || ['.html'])[0].toLowerCase()
     let buf = readFileSync(file)
     if (ext === '.html') {
-      // index.html 入口资源挂版本号，模块子文件随入口刷新（模块图 URL 不变但 no-store 保证重验）
+      // 入口资源挂版本号；模块子文件 URL 不变，靠 no-store 保证重验
       buf = Buffer.from(buf.toString('utf8')
         .replace('src="app.js"', 'src="app.js?v=' + FRONT_VER + '"')
         .replace('href="app.css"', 'href="app.css?v=' + FRONT_VER + '"'))
@@ -174,8 +174,7 @@ export function createWebServer({ dsh, getConfig, setConfig, publicConfig, log, 
   }
 
   function handleStream(req, res, url) {
-    // C12：ticket 真正一次性（用后即焚），断线重连由前端重新取票；
-    // token 不再从 URL 接受（日志/Referer 里暴露登录态）。
+    // ticket 一次性，用后即焚；断线重连由前端重新取票。
     let me = null
     const ticket = url.searchParams.get('ticket')
     if (ticket) {

@@ -1,5 +1,5 @@
-// 引用快照只带显示需要的字段；这里只做形状清洗，真正落盘前 hub 会按 id 回查
-// 真实消息并重建快照（客户端传的 text/who 一律不信，防伪造「你之前说过的话」）。
+// 引用快照只带显示字段，客户端传的 text/who 一律不信（防伪造「你之前说过的话」）；
+// 落盘前 hub 会按 id 回查真实消息并重建快照。
 function cleanQuote(q) {
   if (!q || typeof q !== 'object') return null
   const id = String(q.id || '').trim().slice(0, 80)
@@ -45,8 +45,7 @@ export function register(router, ctx) {
     })
   })
 
-  // 按 id 定位一条历史消息（引用跳转用）：被引用的那条可能在旧分片里，
-  // 前端先查这里，知道它存在再往前翻页，不用盲目翻到底。
+  // 按 id 定位一条历史消息（引用跳转用）：被引用消息可能在旧分片，前端先确认存在再往前翻页。
   router.add('GET', 'api/messages/locate', async (req, res, url) => {
     const me = requireUser(req, res); if (!me) return
     const chatId = chatIdOf(me.subject)
@@ -81,7 +80,7 @@ export function register(router, ctx) {
     const sticker = String(b.sticker || '').trim()
     const quote = cleanQuote(b.quote)
     if (!text && images.length === 0 && files.length === 0 && !voice && !sticker) return json(res, { ok: false, reason: '没说啥' })
-    // 文件发送链路探针（排查「选了文件没弹窗」）：确认前端有没有把请求送过来
+    // 文件/图片链路探针：确认前端请求已送达服务端
     if (files.length || images.length) log.info('[messages] 收到 ' + (files.length ? files.length + ' 个文件' : '') + (files.length && images.length ? ' + ' : '') + (images.length ? images.length + ' 张图' : ''))
     hub.onUserMessage({ chatId: chatIdOf(me.subject), userId: me.subject, nickname: displayNameOf(me.subject), text, images, files, voice, sticker, level: me.level, quote }).catch((e) => log.warn('收消息出错：' + e.message))
     return json(res, { ok: true })

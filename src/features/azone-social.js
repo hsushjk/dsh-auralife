@@ -37,7 +37,7 @@ export function createAzoneSocial({ getConfig, hub, log, memory, azone, botName,
   }
 
   // 把「这轮该回哪些留言」在锁内认领好：写 s.replied 的同时生成任务，立刻放锁。
-  // 认领和生成分开——模型调用可能几分钟，绝不能放在锁里（#40/#41）。
+  // 认领和生成分开——模型调用可能几分钟，绝不能放在锁里。
   function collectTasks(s, budget) {
     const tasks = []
     const entries = azone.state().history
@@ -79,7 +79,7 @@ export function createAzoneSocial({ getConfig, hub, log, memory, azone, botName,
     return tasks
   }
 
-  // 生成失败/空回复：把认领的 id 退回去，下一轮还会再试（#40）。
+  // 生成失败/空回复：把认领的 id 退回去，下一轮还会再试。
   async function releaseClaims(task) {
     try {
       await lockAndRun('azone-social', () => {
@@ -96,10 +96,10 @@ export function createAzoneSocial({ getConfig, hub, log, memory, azone, botName,
   }
 
   async function commitTask(task, text, s) {
-    // 以前这里没 await：addReply 返回 Promise，写回失败/这条留言被删了也照记「已回复」。
+    // 必须 await：addReply 返回 Promise，漏 await 时写回失败/这条留言被删了也照记「已回复」。
     const r = await azone.addReply(task.entryId, task.commentId, { from: SELF, name: herName(), text })
     if (!r || r.ok === false) return false
-    // 旧 memory.addEvent 已随记忆 v2 退役（v2 只有 remember/revise/forget），改走 remember。
+    // memory 接口只有 remember/revise/forget，记事件走 remember。
     try {
       memory?.remember?.({
         text: `在空间回复了${task.last.name || '某人'}的留言：${String(text).slice(0, 80)}`,
@@ -125,7 +125,7 @@ export function createAzoneSocial({ getConfig, hub, log, memory, azone, botName,
     busy = true
     try {
       // 第一段（锁内）：只认领，不算模型。第二段（锁外）：逐条调模型。
-      // 第三段（锁内）：写回记录；失败/空回复退回认领（#40/#41）。
+      // 第三段（锁内）：写回记录；失败/空回复退回认领。
       let tasks = []
       try {
         tasks = await lockAndRun('azone-social', () => {

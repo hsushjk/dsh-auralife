@@ -10,10 +10,8 @@ export function defaultModel(dsh, cfg) {
   return null
 }
 
-// ——内部调用用的「低思考强度」探测——
-// 解析 JSON 这类内部调用不该跟着用户配置的 max 思考强度跑：思考 token 会把正文预算吃光，
-// 输出为空或被截断。宿主暴露 resolveModelInfo 时按 off → minimal → low 挑一档支持的；
-// 拿不到能力信息就不显式传强度，交给宿主默认（绝不硬塞一个可能不被支持的值）。
+// 内部调用用低思考强度：解析 JSON 之类不该跟着用户配置的 max 跑，思考 token 会把正文预算吃光。
+// 有 resolveModelInfo 时按 off → minimal → low 挑一档支持的；拿不到能力信息就不显式传，交给宿主默认。
 const LOW_EFFORTS = ['off', 'minimal', 'low']
 const effortCache = new Map()
 
@@ -21,10 +19,12 @@ async function supportedEfforts(llm, provider, model) {
   const key = provider + '::' + model
   if (effortCache.has(key)) return effortCache.get(key)
   let list = null
+  let ok = false
   try {
-    if (typeof llm.resolveModelInfo === 'function') {
-      // #16a：宿主查询能力信息也可能挂住，别让它拖死整轮/整次整理。
-      // 注意定时器不能 unref：调用方正 await 这个 race，事件循环不能因为只剩它而提前空掉。
+    if (typeof llm.resolveModelInfo !== 'function') ok = true // 宿主没有能力接口：本进程内不会变，可缓存
+    else {
+      // 宿主查询能力信息也可能挂住，加超时避免拖死整轮整理。
+      // 定时器不能 unref：调用方正 await 这个 race，事件循环不能提前空掉。
       let timer = null
       const slow = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('模型能力查询超时')), 5000) })
       let info
@@ -33,10 +33,13 @@ async function supportedEfforts(llm, provider, model) {
       } finally {
         clearTimeout(timer)
       }
+      ok = true // resolveModelInfo 成功返回（即使没有 reasoning 信息）也算成功，结果可缓存
       if (info && info.reasoning) list = (info.reasoning.efforts || []).map((e) => String(e?.id ?? e))
     }
-  } catch { list = null }
-  effortCache.set(key, list)
+  } catch { ok = false }
+  // 失败（超时/异常）不缓存：否则本进程内后续内部调用都不再探测低思考强度，
+  // 退回宿主默认（高思考可能吃光预算，导致结构化输出为空）。
+  if (ok) effortCache.set(key, list)
   return list
 }
 
@@ -55,7 +58,7 @@ async function runStream(llm, req) {
   return out.trim()
 }
 
-// 内部调用也要有超时：模型挂住时不能把调用方（比如记忆整理）一起拖死（#46）。
+// 内部调用也要有超时：模型挂住时不能把调用方（比如记忆整理）一起拖死。
 const DEFAULT_TIMEOUT_MS = 120_000
 
 function timeoutOf(o) {
@@ -67,7 +70,7 @@ function timeoutOf(o) {
 async function runWithTimeout(llm, req, timeoutMs) {
   const ctl = new AbortController()
   let timer = null
-  // 不依赖底层是否真的响应 abort：超时了就自己把 Promise race 掉（#46）。
+  // 不依赖底层是否真的响应 abort：超时就在这里 race 掉超时 Promise。
   const timeoutError = new Promise((_, reject) => {
     timer = setTimeout(() => {
       ctl.abort()
@@ -99,7 +102,7 @@ export async function askModel(dsh, o) {
   const timeoutMs = timeoutOf(o)
 
   // 思考强度优先级：显式传 > preferLowEffort 探测 > 配置默认。
-  // preferLowEffort 只给内部结构化调用用；聊天/开口这类正文生成仍然尊重她的配置。
+  // preferLowEffort 只给内部结构化调用用；聊天/主动开口这类正文生成仍走配置默认。
   let effort = o.reasoningEffort ?? null
   if (!effort && o.preferLowEffort) {
     const supported = await supportedEfforts(llm, t.provider, t.model)
@@ -131,7 +134,7 @@ export async function askModel(dsh, o) {
   }
   if (out) return out
   // 正文为空：多半是思考 token 吃光了预算（适配器不支持 off 时尤其常见）。
-  // 放大预算再给一次机会；#16b：preferLowEffort 的内部调用重试时也别偷偷退回高思考强度。
+  // 放大预算重试；preferLowEffort 的内部调用重试时也不退回高思考强度。
   let retryEffort = null
   if (o.preferLowEffort) {
     retryEffort = effort || null

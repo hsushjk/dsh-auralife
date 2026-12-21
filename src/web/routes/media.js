@@ -8,9 +8,9 @@ export function register(router, ctx) {
   const { json, send, readBody, stripDataUrl, requireUser, requireOwner, getConfig, setConfig, MIME, ROOT, tokenOf, sessionUser } = ctx
   const { stickers } = ctx.deps
 
-  // <img>/<audio> 没法带 Authorization 头，所以媒体接口允许 ?token= 兜底（和 SSE 一样）。
-  // 注意：DSH 自己会在 127.0.0.1 上种 oc_s cookie，那个 token 不是本插件的会话，
-  // 所以这里要把「URL 里的 token」和「header/cookie 里的 token」都试一遍，谁先认出来用谁。
+  // <img>/<audio> 没法带 Authorization 头，媒体接口允许 ?token= 兜底（和 SSE 一样）。
+  // DSH 在 127.0.0.1 种的 oc_s cookie 不是本插件的会话，所以 URL token 和
+  // header/cookie token 都要试一遍，谁先认出来用谁。
   function meOf(req, url) {
     const fromUrl = url && url.searchParams.get('token')
     const fromReq = tokenOf(req)
@@ -33,8 +33,8 @@ export function register(router, ctx) {
     if (!/^[A-Za-z0-9._-]+$/.test(id) || id.includes('..')) return send(res, 404, { ok: false, reason: '没有这个媒体' })
     let file = mediaFileOf(ctx.chatIdOf(me.subject), id)
     if (!file || !existsSync(file)) {
-      // Ta 画的图可能落在别的会话目录（她通过工具在后台会话里画，消息被推到主人的会话）。
-      // 只给主人开这个兜底：客人不能靠 id 猜到自己会话以外的文件。
+      // AI 画的图可能落在其他会话目录（后台会话画图后，消息推送到主人会话）。
+      // 兜底只给主人：客人不能靠 id 猜到自己会话以外的文件。
       if (me.subject !== 'owner') return send(res, 404, { ok: false, reason: '这个媒体已经过期了' })
       const mediaDir = dataDir('media')
       file = null

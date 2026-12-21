@@ -1,6 +1,5 @@
-// web/routes/memory.js — 记忆 v2 面板路由。
-// 暴露真实的 v2 结构：事实（含版本链）/ 事件 / 联想 / 自我 / 整理。
-// 旧的 profiles/insights/styles（档案/相处经验/说话方式）已随 v1 退休，不再暴露。
+// 记忆 v2 面板路由：暴露事实（含版本链）/ 事件 / 联想 / 自我 / 整理；
+// v1 的 profiles/insights/styles 不再暴露。
 import { dataDir, readJson, writeJson, ensureDir, lockAndRun } from '../../core/store.js'
 export function register(router, ctx) {
   const { json, readBody, requireUser, requireOwner } = ctx
@@ -15,11 +14,13 @@ export function register(router, ctx) {
       facts: memory.facts(),
       episodes: memory.episodes(),
       edges: memory.edges(),
+      // 衰减可视化：后端算好清晰度/倒计时，前端只管画
+      decay: memory.decay(),
       lastConsolidate: memory.lastConsolidate(),
     })
   })
 
-  // 记忆是只读的用户不能手动加/改/忘记忆，只有 Ta 自己的经历和 debug 接口能改。
+  // 记忆对用户只读：不能手动加/改/忘，只有 AI 自己的经历和 debug 接口能改。
 
   // 立即整理（编码新消息 → 事件 + 事实）
   router.add('POST', 'api/memory/consolidate', async (req, res) => {
@@ -64,18 +65,18 @@ export function register(router, ctx) {
   })
 
   // 器官审计（动作流水：加载/卸载/工具/联网/读写/借模型/自举。事后定位「谁的器官动过什么」）
-  router.add('GET', 'api/organs/audit', async (req, res) => {
+  router.add('GET', 'api/organs/audit', async (req, res, url) => {
     const me = requireOwner(req, res); if (!me) return
     if (!organHost || !organHost.audit) return json(res, { ok: false, message: '器官审计未就绪' })
-    const limit = Math.max(1, Math.min(200, Number(req.query?.limit) || 100))
+    const limit = Math.max(1, Math.min(200, Number(url?.searchParams?.get('limit')) || 100))
     return json(res, { ok: true, entries: organHost.audit.list({ limit }) })
   })
 
   // 器官设置（meta.settings 声明式设置：读/写落在该器官自己的目录，器官代码用 api.store 读写）
-  router.add('GET', 'api/organs/settings', async (req, res) => {
+  router.add('GET', 'api/organs/settings', async (req, res, url) => {
     const me = requireOwner(req, res); if (!me) return
     if (!organHost) return json(res, { ok: false, message: '器官宿主未就绪' })
-    const org = String(req.query?.org || '')
+    const org = String(url?.searchParams?.get('org') || '')
     const entry = organHost.list().find((o) => o.id === org)
     if (!entry) return json(res, { ok: false, message: '没有这个器官' })
     const schema = Array.isArray(entry.settings) ? entry.settings : []

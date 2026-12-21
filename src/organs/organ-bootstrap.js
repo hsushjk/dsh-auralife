@@ -4,15 +4,14 @@
 // 或主动说「我给自己捏/做/写了一个 X 器官/能力」。
 //
 // 全 AI 托管，无人工审批：器官落盘 status=active，host.js 立刻 loadSelfMade 热加载。
-// （曾经有 pending/批准机制，但 DSH 的 agent 本身就有 shell/文件工具，能直接跑器官代码，
-// 批准只是假动作；所以取消人工审批，防线是四重验证 + worker 运行时隔离 + 白名单 api + 审计 + 熔断。）
+// （DSH 的 agent 本身就有 shell/文件工具，能直接跑器官代码，人工审批无意义；
+// 防线是四重验证 + worker 运行时隔离 + 白名单 api + 审计 + 熔断。）
 //
 // 防「废器官」四重闸（AI 造器官容易废，所以落盘前先自检，废了就带着错误重写，最多 2 轮）：
 // 1. guardOrgan 静态检查（拦 require/child_process/eval/process/动态 import/全局 fetch/非白名单 import）。
 // 2. 干跑：在独立 worker 线程里 import + create(stubApi)，meta/create 缺了或 create 抛错都算废；
 //    同步死循环/process.exit 只杀这个 worker，不会卡住宿主。
-// 3. 工具检查：create(api) 里必须调 api.tools.add 注册至少一个工具——没注册工具的器官对 AI 来说等于不存在
-//    （之前「决策骰」器官 create() 没接 api、没注册工具，批准加载了 AI 也调不到）。
+// 3. 工具检查：create(api) 里必须调 api.tools.add 注册至少一个工具——没注册工具的器官对 AI 来说等于不存在。
 // 4. 全部通过才落盘；落盘后由 host.js 立刻调 organHost.loadSelfMade() 热加载（不用重启 DSH）。
 //
 // 运行时安全：self-made 器官跑在独立 Worker 里（organ-worker），拿到的只是宿主注入的 create(api) 白名单
@@ -29,8 +28,8 @@ import { askModel } from '../core/llm.js'
 // 注意「我不会 X」有歧义（会=愿意 vs 会=能够），宁可漏掉也不误判，所以不含「不会」。
 export const CANNOT_RE = /我(没法|没办法|没有能力|没这个能力|没这个功能|不能|做不了|做不到|做不来|办不到|搞不定|不支持)([^，。！？；\n]{1,30})/
 
-// 自述已造器官：她主动说「我给自己捏/做/写/装了 X（器官/能力）」——信任她的自述，落盘等她批准。
-// 之前 Ta 说「我给自己捏了个味觉器官」却不含「我没法」，导致 bootstrap 从未触发、器官从未落盘。
+// 自述已造器官：模型说「我给自己捏/做/写/装了 X（器官/能力）」也算缺口信号，触发自举。
+// 这种自述不含「我没法」句式，所以要单独一条 CLAIM_RE 兜住。
 export const CLAIM_RE = /我(给自己)?(捏|做|写|造|装|长出|加了)(了|出)?(一?个)?(.{0,16}?(器官|能力|模块))/
 
 export function capabilityGapText(text) {

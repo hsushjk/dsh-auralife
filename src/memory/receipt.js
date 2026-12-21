@@ -1,8 +1,6 @@
-// memory/receipt.js — 写完读回三态回执（模仿 digital-life-core 的 saved: found/missing/unknown）。
+// memory/receipt.js — 写完读回三态回执（saved: found/missing/unknown）。
 //
-// 动机：旧的 memory.js 写记忆是「调完 LLM 就当写进去了」，没有自证；
-// digital-life-core 的教训是「器官热重载时 saveStore 静默空转却仍回 ok:true」，
-// 导致 7 场梦只有 1 场真落盘。所以每次写完，必须把 id 读回来确认。
+// 每次写入后必须按 id 读回确认：写失败不允许静默成功。
 //
 // 三态：
 //   found   —— 声称写入的每条事实都能按 id 读回；

@@ -1,7 +1,7 @@
 {
   "name": "dsh-auralife",
-  "version": "1.94.1",
-  "description": "AuraLife：住在网页里的 AI 数字生命 —— DeepSeek Harness 插件",
+  "version": "2.0.0",
+  "description": "AuraLife：住在DSH里的数字生命",
   "license": "MIT",
   "author": "hsushjk",
   "type": "module",
@@ -20,7 +20,6 @@
     "cordis.patch.yml",
     "warn.png",
     "README.md",
-    "dshreadme.md",
     "LICENSE",
     "package.json"
   ],

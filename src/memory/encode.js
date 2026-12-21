@@ -1,10 +1,10 @@
 // memory/encode.js — 记忆 v2 的写入（编码）层。
 //
-// 两条管线（DESIGN-life.md §5.1）：
+// 两条管线：
 //   1. 事件分段：不按天、不按固定条数切，按「时间跳变 / 轮数上限」切出 episode。
 //   2. 事实抽取：LLM 从一段原文里挑事实 → 版本链（supersedes）写入 + 来源监控（src）。
 //
-// 判重 0.85 + 实体/否定词保护在 similar.js；命中只 bumpHit、不动 t0。
+// 判重（阈值与实体/否定词保护）在 similar.js；命中只 bumpHit、不动 t0。
 import { askModel } from '../core/llm.js'
 import { numOr } from '../core/store.js'
 import { OWNER_ID } from '../chat/access.js'
@@ -38,7 +38,7 @@ export function segment(msgs, { gapMs = GAP_MS, maxTurns = MAX_TURNS } = {}) {
   return out
 }
 
-// 一段消息里的人：uid -> 出现次数（owner 排最前）
+// 一段消息里的人：uid -> 出现次数（按次数降序）。
 export function peopleOf(msgs) {
   const count = new Map()
   for (const m of msgs) {
@@ -117,7 +117,7 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
       text: (summary ? '上一版摘要：' + summary + '\n\n' : '') + transcript,
       maxTokens: 1500,
       temperature: 0.2,
-      preferLowEffort: true, // 只输出内部 JSON：别让思考 token 吃光正文预算
+      preferLowEffort: true, // 只输出内部 JSON，避免思考 token 挤占正文预算
     })
 
     const obj = String(out || '').match(/\{[\s\S]*\}/)
@@ -140,18 +140,18 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
       if (!x || !x.text) continue
       const text = String(x.text).trim().slice(0, 200)
       if (!text) continue
-      // 不记她自己的人设
+      // 不记角色自己的人设
       if (/^(我|AuraLife)/.test(String(x.about || '')) || String(x.about || '') === 'AuraLife') continue
 
       const id = String(x.about_id ?? '').trim()
       const subj = /^[a-z][\w-]*$/.test(id) ? id : (chatId && chatId !== 'azone' ? chatId : '')
       const src = ['told', 'inferred', 'self_did', 'imagined'].includes(String(x.src)) ? String(x.src) : 'inferred'
       const conf = Math.max(0, Math.min(1, numOr(x.conf, 0.5)))
-      // 事实类型交给抽取模型判断（#2）：正则只能兜底，猜错了没有纠正入口。
+      // 事实类型交给抽取模型判断：正则只能兜底，猜错了没有纠正入口。
       const kind = ['state', 'preference', 'knowledge', 'memory'].includes(String(x.kind || '')) ? String(x.kind) : ''
 
       const op = String(x.op || 'add')
-      // 判重/改写的范围跟 fact 的 chatId 对齐（#18）：客人会话里说的话不能并进/覆盖主人的事实，
+      // 判重/改写的范围跟 fact 的 chatId 对齐：客人会话里说的话不能并进/覆盖主人的事实，
       // chatId 为空的事实算「全局共享」，两边都能碰。
       const scope = String(chatId || '')
       const inScope = (f) => {
@@ -170,10 +170,10 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
         continue
       }
 
-      // add：先判重（0.85 + 实体/否定词保护），范围限定在当前 chatId 可见的事实里（#18）
+      // add：先判重（阈值与实体/否定词保护见 similar.js），范围限定在当前 chatId 可见的事实里
       const dup = nowFacts.find((f) => inScope(f) && isDup({ text, subj }, f))
       if (dup) {
-        // 同一件事但新说法更具体时不能只 bumpHit 把细节丢光（复查 #9）：
+        // 同一件事但新说法更具体时不能只 bumpHit 把细节丢光：
         // 新句明显更长 → 走 supersede 合并进版本链；否则照旧只记命中。
         const oldText = String(dup.text || '')
         if (text.length > oldText.length + 4 && normalizeText(text) !== normalizeText(oldText)) {
@@ -183,7 +183,7 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
           log.info(`记忆合并：「${oldText.slice(0, 40)}」→「${text.slice(0, 40)}」`)
           continue
         }
-        // 模型给了明确类型、旧记忆是兜底猜的 → 顺手纠正（#2：猜错了没人纠正）。
+        // 模型给了明确类型、旧记忆是兜底猜的 → 顺手纠正。
         if (kind && kind !== 'knowledge' && (dup.kind || 'knowledge') === 'knowledge' && dup.kind !== kind) {
           try { await store.setFactKind(dup.id, kind) } catch (error) {}
         }
@@ -199,8 +199,8 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
     return { added, addedIds, superseded, supersededIds, summary: newSummary, skipped }
   }
 
-  // #2（结构性）：历史里 kindSrc='heuristic' 的事实是正则猜出来的类型，交给模型批量纠正。
-  // 只改类型、不动内容；拿不准的条目跳过，下次再试。每类每天最多一次（由 v2 节流调用）。
+  // 历史里 kindSrc='heuristic' 的事实是正则猜出来的类型，交给模型批量纠正。
+  // 只改类型、不动内容；拿不准的条目跳过，下次再试。调用节奏由 v2 节流（24 小时一轮）。
   async function fixKinds({ limit = 20 } = {}) {
     let list = []
     try {
@@ -244,7 +244,7 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
     let superseded = 0
     const addedIds = []
     const supersededIds = []
-    // 情绪锚点：心情已删，moodIn/moodOut 暂记 null（schema 保留，等情绪数据源再定）。
+    // 情绪锚点：暂无数据源，moodIn/moodOut 记 null（schema 保留）。
     for (const s of segs) {
       const people = peopleOf(s)
       const transcript = s.map((m) => lineOf(m, names)).join('\n')

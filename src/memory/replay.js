@@ -1,11 +1,10 @@
-// memory/replay.js — 重放（对应 digital-life-core 的「梦境」）。
+// memory/replay.js — 重放（「梦境」环节）。
 //
-// DESIGN-life.md §5.3：只发生在凌晨 consolidate 时段。做的事：
+// 每天一次，调度在 v2.js 的 tick。做的事：
 //   1. 建联想边（evidence：fact←episode；assoc：同主体 fact←fact，相似度做权重）；
-//   2. 遗忘只在此发生：间隔重复 recallability 掉到阈值以下且非硬档 → 记墓碑失效；
+//   2. 遗忘：间隔重复 recallability 掉到阈值以下且非硬档 → 记墓碑失效；
+//      随后冷箱收纳退场的记忆（过保留期的旧事/梦、被取代与忘透的旧事实 → mem/cold/）；
 //   3. 提炼 self：从「她做过/答应过/被推测」的事实提炼自我认知（life/self.js）。
-//
-// 与旧 memory.js 的「摘要的摘要」彻底分手：不再把旧 profile 喂回去生成新 profile。
 import { recallability } from './recall.js'
 import { similarity } from './similar.js'
 import { createAssess } from './assess.js'
@@ -16,7 +15,7 @@ import { numOr, lockAndRun } from '../core/store.js'
 // conf=0.4、从未被回忆的事实约 60 天后跌到 0.05；conf=0.9 的硬档用烙印曲线（见下）。
 export const FORGET_RECALLABILITY = 0.05
 
-// 烙印（需求 7）：硬档不是「永不遗忘」，而是「极难磨灭」——
+// 烙印：硬档不是「永不遗忘」，而是「极难磨灭」——
 // tau 365 天、阈值 0.001 → 约 7 年才磨灭；仍可被 supersede 立刻推翻（版本链照常）。
 export const BRAND_TAU_DAYS = 365
 export const BRAND_FORGET_RECALLABILITY = 0.001
@@ -44,7 +43,7 @@ export function createReplay({ store, life, self, dsh, getConfig, log = console 
     }
 
     // assoc：同主体（subj 或 aboutName）两两，Jaccard 相似度做权重（>0.15 才连）；
-  // 没有主体的（客人随口一句/自述）按 chatId 分组，别让它们连建边资格都没有（#16）。
+    // 没有主体的（客人随口一句/自述）按 chatId 分组，否则连建边资格都没有。
     const bySubj = new Map()
     for (const f of fs) {
       const explicit = (f.subj || f.aboutName || '').trim()
@@ -63,7 +62,7 @@ export function createReplay({ store, life, self, dsh, getConfig, log = console 
     }
 
     // relink：事实 supersede 后旧 id 变成死行，旧边还连着死行 → 新版本一条边都没有。
-    // 把指向旧 id 的边迁到版本链头上，联想才不会跟着版本链一起断掉（#16）。
+    // 把指向旧 id 的边迁到版本链头上，联想才不会跟着版本链一起断掉。
     const allFacts = store.facts()
     const byId = new Map(allFacts.map((f) => [f.id, f]))
     const supBy = new Map()
@@ -87,7 +86,6 @@ export function createReplay({ store, life, self, dsh, getConfig, log = console 
     const gone = []
     for (const f of store.currentFacts()) {
       if (f.archived) {
-        // 烙印：tau 365 天、阈值 0.001（约 7 年）。不是不磨灭，是磨得极慢。
         const days = Math.max(0, (now - (f.t0 || now)) / 86400_000)
         const r = Math.exp(-days / BRAND_TAU_DAYS)
         if (r < BRAND_FORGET_RECALLABILITY && await store.forget(f.id, now)) {
@@ -123,19 +121,23 @@ export function createReplay({ store, life, self, dsh, getConfig, log = console 
       const before = store.stats()
       const edges = buildEdges(now)
       const forgotten = await forget(now)
+      // 冷箱：忘掉的、被取代的、过保留期的事件/梦，收进 mem/cold/（不在眼前，翻箱可查）
+      const swept = await store.sweepCold({ now })
       const audited = await assess.auditFacts(now)
       const selfOut = await extractSelf(now)
       const after = store.stats()
 
-      // 写完读回：边数涨了吗？self 版本升了吗？
+      // 写完读回自证：边数增长、self 版本升级则认为本轮成功。
       const selfVersion = (life.load().self || {}).version ?? 0
       return {
         edgesAdded: edges.length,
         forgotten: forgotten.length,
+        swept,
         audited: audited.audited,
         auditedOutdated: audited.outdated.length,
         selfVersion,
-        receipt: { edgesWritten: after.edges >= before.edges + edges.length, selfMerged: selfOut.merged },
+        // 冷箱会顺手清掉端点已退场的边，比较时把它们算回去，否则每晚清边都像「写边失败」
+        receipt: { edgesWritten: after.edges >= before.edges + edges.length - (swept.edges || 0), selfMerged: selfOut.merged },
         stats: { before, after },
       }
     }, { staleMs: 300000 }) // 提炼 self 调 LLM，锁超龄放宽到 5 分钟

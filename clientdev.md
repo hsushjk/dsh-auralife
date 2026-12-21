@@ -17,7 +17,7 @@
 - 登录：`POST /api/login`，body `{ username, password }` → `{ ok:true, token, subject, role, name }`（扁平，没有 me 嵌套）。
 - 之后每个请求带 **`Authorization: Bearer <token>`**；也支持 URL `?token=`（媒体、SSE 常要用，注意 token 会进代理日志，能带头就带头）。
 - **鉴权失败默认返回 HTTP 200**，body 是 `{ ok:false, reason:'没登录' }`（个别接口用 `message` 字段）——**客户端一律先判 `body.ok`，再看状态码**。例外：`/api/stream` 与 `/api/media/*` 鉴权失败是 **HTTP 401**（body 同样 `{ok:false,reason:'没登录'}`）。
-- token 固定 30 天、无滑动续期、登录响应没有过期时间：客户端本地记登录时刻，收到「没登录」就静默重登。多设备登录互不踢；改密码不吊销旧 token。
+- token 固定 30 天、无滑动续期、登录响应没有过期时间：客户端本地记登录时刻，收到「没登录」就静默重登。多设备登录互不踢；**改密码会吊销该账号已发的全部 token**（改完密码要重新登录）。
 - 权限三级：**公开**（/api/state、/api/models）→ **登录**（消息收发）→ **主人专属**（life/modules/organs/memory/wishes/self/config/debug/logs/diary 写/stickers 写/avatar/background/personas/guests——客人账号调用会得到 `{ok:false,reason:'只有主人能这么做'}`）。
 
 ## 核心流程
@@ -69,7 +69,7 @@ body（全部可选，但至少要有一个）：
 | `typing` | `{type, chatId, on}` | 显示「正在输入…」 |
 | `rotate` | `{type, chatId, at, tokens, window, ratio, priorSessionId, priorSessionTitle, archiveDir}` | 上下文轮换了：清空本地消息缓存，提示「聊天已归档、开新会话」 |
 | `history` | `{type, chatId, oldestAt, droppedBefore, hasMore}` | 有旧消息被清理：丢弃 `t < droppedBefore` 的气泡 |
-| `nudge` | 打扰 `{chatId, at, reason, wish, urge}`；闹钟 `{chatId, at, reason:'alarm', alarm}` | 系统通知（她主动找你 / 她给自己设的闹钟响了） |
+| `nudge` | 打扰 `{chatId, at, reason, wish, urge}`；闹钟 `{chatId, at, reason:'alarm', alarm}` | 系统通知（Ta 主动找你 / Ta 给自己设的闹钟响了） |
 | `azone` | `{type, reason:'reply', entryId}` | 空间有人回复日记——**广播给所有连接（无 chatId）**，客户端自行判断是否相关 |
 
 - **断线补拉**：漏掉的事件没有 replay，重连后 `GET /api/messages?before=<本地最后一条 t>` 补齐，按 `(t,id)` 去重。
@@ -86,7 +86,7 @@ body（全部可选，但至少要有一个）：
 | GET /api/state | 公开 | 握手/探活 |
 | GET /api/models | 公开 | DSH 模型列表 |
 | POST /api/login · /api/logout · /api/setup | 公开 | 登录/登出/初始化（setup 只在未初始化时可调） |
-| GET/POST /api/messages · /api/typing · /api/voice | 登录 | 收发 |
+| GET/POST /api/messages · /api/typing · /api/voice · POST /api/account/password | 登录 | 收发/改自己的密码 |
 | GET /api/stream | 登录（401） | SSE |
 | GET /api/media/<id> | 登录（401） | 媒体文件 |
 | GET /api/diary | 登录 | 空间记录/留言（读） |
@@ -101,8 +101,9 @@ body（全部可选，但至少要有一个）：
 | GET/POST /api/wishes · /api/self | 主人 | 执念/自我（POST 判别字段是 `resolve`/`reset`，不是 `action`） |
 | GET/PATCH /api/config | 主人 | 设置（**PATCH 是嵌套对象深合并**：`{"voice":{"enabled":false}}`，不是点路径字符串） |
 | GET /api/logs · /api/status · POST /api/logs/clear | 主人 | 日志/状态/清日志（status 含 version/platform/host/asr） |
+| POST /api/backup | 主人 | 一键全量备份：整个数据目录打成 zip 下载 |
 | POST /api/test · /api/debug | 主人 | 测试/调试（破坏性，客户端不要暴露） |
-| GET/POST /api/personas* · /api/guests* · /api/account · /api/password | 主人 | 人设/客人/账号/改密码 |
+| GET/POST /api/personas* · /api/guests* | 主人 | 人设/客人 |
 | GET /api/voice/edge · POST /api/voice/edge · POST /api/voice/test | 主人 | edgetts 状态/安装/试听 |
 
 **器官设置**：`GET /api/organs/settings?org=<id>` 读、`POST /api/organs/settings` body `{ org, values }` 写——只在带 org 时可用，不带会报「没有这个器官」。
@@ -132,8 +133,7 @@ const sent = await fetch(BASE + '/api/messages', {
 }).then((r) => r.json())
 console.log('sent:', sent.ok)
 
-// 4. 订阅 SSE（原生 EventSource 示例；注意用 onmessage 而不是 addEventListener('message')）
-import { EventSource } from 'node:eventsource' // 或任何 SSE 客户端
+// 4. 订阅 SSE（Node 22+ 自带全局 EventSource；更老的 Node 换 npm 的 eventsource 包）
 const es = new EventSource(BASE + '/api/stream?token=' + token)
 es.onmessage = (e) => {
   const ev = JSON.parse(e.data)

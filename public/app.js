@@ -49,7 +49,7 @@ function toast(msg, kind = '') {
   setTimeout(() => el.remove(), 3200)
 }
 
-// 名字优先级：/api/state（后端已做 identity 优先）> 本地配置 > 默认。Ta 自己改名字后刷新页面即见。
+// 名字优先级：/api/state（后端已做 identity 优先）> 本地配置 > 默认。
 const bot = () => (botState && botState.botName) || cfg?.botName || 'AuraLife'
 const ownerName = () => (botState && botState.ownerName) || cfg?.ownerName || '主人'
 const isOwner = () => Boolean(me && me.role === 'owner')
@@ -86,7 +86,7 @@ function showGate(mode, msg = '') {
   const wiz = $('#wizard'), form = $('#gate-form')
   wiz.classList.toggle('hidden', mode !== 'setup')
   form.classList.toggle('hidden', mode !== 'login')
-  $('#gate-sub').textContent = mode === 'setup' ? '第一次来，先把 Ta 安顿好。' : ''
+  $('#gate-sub').textContent = ''
   $('#gate-hello').textContent = mode === 'login' ? greet() : ''
   if (msg) { (mode === 'setup' ? $('#wizard-msg') : $('#gate-msg')).textContent = msg }
   setAvatar($('#gate-logo'), false)
@@ -117,7 +117,7 @@ function initWizard() {
     const next = e.target.closest('[data-next]')
     const prev = e.target.closest('[data-prev]')
     if (next && wizStep === 1) {
-      // 第 1 步是使用承诺，两条都勾了才放行（不提示文案，静默拦下）
+      // 第 1 步是使用承诺：两条都勾上才放行，未勾选时静默拦下
       const p1 = $('#w-pledge-1'), p2 = $('#w-pledge-2')
       if (!p1 || !p1.checked || !p2 || !p2.checked) return
       if (wizStep < WIZ_LAST) showWizStep(wizStep + 1)
@@ -153,14 +153,14 @@ function initWizard() {
         method: 'POST',
         body: { name: pn, tags: ($('#w-pn-tags')?.value || '').trim(), body: ($('#w-pn-body')?.value || '').trim() },
       })
-      if (!saved.ok) { $('#wizard-msg').textContent = saved.reason || '人设没存上'; return }
+      if (!saved.ok) { $('#wizard-msg').textContent = saved.reason || '人设保存失败'; return }
       personaId = saved.persona?.id || pn
       personaList = [{id: personaId, name: pn, tags: []}, ...personaList.filter((p) => p.id !== personaId)]
       wizPersona = personaId
     }
     const body = {
       username, password,
-      pledge: true, // 第一步承诺（不开播圈钱、不污染社区）已在向导里勾选
+      pledge: true, // 承诺项已在向导第一步勾选
       botName: $('#w-name').value.trim() || undefined,
       ownerName: $('#w-owner').value.trim() || undefined,
       persona: wizPersona,
@@ -271,8 +271,7 @@ function switchView(id) {
   else if (id === 'debug') renderDebug(main)
 }
 
-// 调试台：头像 5 连击 + 1 击确认激活（不依赖 confirm——iframe 里可能被拦），对开发/测试开放破坏性操作。
-// 可关闭——开着时用同样方式（5 连击 + 第 6 击确认）关闭。
+// 调试台开关：头像 5 连击后再点一下确认（不依赖 confirm，iframe 里会被拦）。
 function bindDebugAvatar(el) {
   if (!el) return
   let taps = 0
@@ -303,9 +302,7 @@ function bindDebugAvatar(el) {
   })
 }
 
-// 调试台页面本身不用 prompt/confirm（DSH iframe 里会被拦）：
-//   带参数的操作 → 点按钮展开结构化表单（每字段一个输入框，不用写 JSON）；
-//   危险操作 → 两击确认（第一次点按钮变红「再点一次确认」，3 秒内再点才执行）。
+// 调试台不用 prompt/confirm（DSH iframe 会拦）：带参操作点按钮展开结构化表单，危险操作两击确认（3 秒内再点才执行）。
 let dbgTimer = null
 
 function renderDebug(main) {
@@ -313,7 +310,6 @@ function renderDebug(main) {
   const body = paneShell(main, '调试台', '<span class="muted" style="font-size:12px">破坏性操作，用于测试与验收</span>')
 
   const DANGEROUS = new Set(['memory.clear', 'chat.prune', 'wishes.clear', 'alarm.clear'])
-  // 带参动作 → 结构化表单（不写 JSON，人可用，）
   const FORMS = {
     'memory.seed': { fields: [
       { k: 'facts', label: '事实（一行一条）', type: 'textarea', def: '测试事实：主人最近喜欢喝热水' },
@@ -384,7 +380,6 @@ function renderDebug(main) {
       acts.map(([act, label]) => '<button class="ghost" data-dbg="' + mod + '.' + act + '">' + label + '</button>').join('') +
       '</div></div>').join('')
 
-  // —— 状态快照 ——
   const fmt = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—')
   const fx = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 10) / 10 : v)
   async function refreshDbgState() {
@@ -428,7 +423,6 @@ function renderDebug(main) {
   dbgTimer = setInterval(refreshDbgState, 5000)
   const refreshBtn = $('#dbg-state-refresh')
   if (refreshBtn) refreshBtn.onclick = refreshDbgState
-  // 测试按钮（调模型类，走 /api/test）
   body.querySelectorAll('[data-test]').forEach((tb) => {
     tb.onclick = async () => {
       tb.disabled = true
@@ -441,7 +435,6 @@ function renderDebug(main) {
     }
   })
 
-  // —— 执行一个 debug 动作 ——
   async function runDbg(mod, act, payload) {
     const r = await api('/api/debug', { method: 'POST', body: { module: mod, action: act, ...payload } })
     const out = $('#dbg-out')
@@ -472,7 +465,6 @@ function renderDebug(main) {
     const key = b.dataset.dbg
     const [mod, act] = key.split('.')
 
-    // 危险操作：两击确认（不依赖 confirm）
     if (DANGEROUS.has(key)) {
       if (b.dataset.armed === '1') {
         clearTimeout(b._armT)
@@ -485,7 +477,6 @@ function renderDebug(main) {
       arm(b)
       return
     }
-    // 带参操作：展开结构化表单（不写 JSON）
     if (FORMS[key]) {
       const row = document.getElementById('dbg-args-' + key.replace('.', '-'))
       if (row) { row.remove(); return } // 再点一次收起
@@ -518,7 +509,6 @@ function renderDebug(main) {
       div.querySelector('.ghost').onclick = () => div.remove()
       return
     }
-    // 无参操作：直接执行
     b.disabled = true
     await runDbg(mod, act)
     b.disabled = false
@@ -598,7 +588,7 @@ function renderChat(main) {
 }
 
 async function loadMessages() {
-  // 一个分片文件 = 一页：首屏只渲染最新那片，往上翻才取上一片
+  // 服务端按分片存消息：首屏只取最新一片，往上翻才取更早的
   const r = await api('/api/messages?file=last')
   const box = $('#msgs')
   if (!box) return
@@ -615,7 +605,7 @@ async function loadMessages() {
   scrollDown()
 }
 
-// 「查看更早的记录」按钮：只在还有更早的消息时出现，位置固定在列表最上面
+// 「查看更早的记录」按钮固定在列表最上面，没有更早消息时不渲染。
 function renderHistoryMore() {
   const box = $('#msgs')
   if (!box) return
@@ -624,7 +614,6 @@ function renderHistoryMore() {
   if (!historyState.hasMore) return
   const btn = document.createElement('button')
   btn.className = 'more-history'
-  // 一个文件就是一页
   btn.textContent = '查看更早的记录'
   btn.onclick = () => loadOlder(btn)
   box.insertBefore(btn, box.firstChild)
@@ -651,7 +640,7 @@ async function loadOlder(btn) {
   if (box) {
     const more = box.querySelector('.more-history')
     if (more) more.remove()
-    // 从后往前插到最前面，保证 DOM 顺序和原来的列表一致
+    // 倒序前插，保证 DOM 顺序与原列表一致
     for (let i = list.length - 1; i >= 0; i--) prependMessage(list[i])
     reflowDaySeparators()
     box.scrollTop = box.scrollHeight - keep
@@ -678,7 +667,7 @@ function buildMessageNode(m) {
   wrap.className = 'msg ' + (mine ? 'me' : 'her')
   wrap.dataset.t = String(m.t || '')
   if (m.id) wrap.dataset.id = String(m.id)
-  wrap.__msg = m // 右键菜单用：不用再从 DOM 反推消息
+  wrap.__msg = m // 右键菜单直接取消息对象，不用从 DOM 反推
   let inner = ''
   if (m.kind === 'voice') {
     const src = m.mediaId ? mediaUrl(m) : (m.voice ? 'data:' + (m.voiceMime || 'audio/mpeg') + ';base64,' + m.voice : '')
@@ -713,7 +702,7 @@ function buildMessageNode(m) {
   return wrap
 }
 
-// 日期分隔条：同一天的消息只标一个「今天 / 昨天 / 日期」
+// 同一天的消息只插一条日期分隔条。
 function daySepNode(t) {
   const el = document.createElement('div')
   el.className = 'day-sep'
@@ -721,7 +710,7 @@ function daySepNode(t) {
   return el
 }
 
-// 按 DOM 里消息的实际顺序重排日期分隔条（追加 / 前插 / 过期裁剪后都调一次）
+// 按 DOM 实际顺序重排日期分隔条；追加、前插、过期裁剪后都要调一次。
 function reflowDaySeparators() {
   const box = $('#msgs')
   if (!box) return
@@ -747,7 +736,7 @@ function appendMessage(m, scroll = true) {
 // 消息 id 里可能有特殊字符，塞进属性选择器前先转义
 function cssId(id) { return String(id).replace(/["\\]/g, '\\$&') }
 
-// 往前翻页时插到「查看更早」按钮的后面（按钮永远在最上面）
+// 前插的消息放在「查看更早」按钮之后，按钮保持在最上面。
 function prependMessage(m) {
   const box = $('#msgs')
   if (!box) return
@@ -759,7 +748,7 @@ function prependMessage(m) {
 function scrollDown() { const box = $('#msgs'); if (box) box.scrollTop = box.scrollHeight }
 function setTyping(on) { const t = $('#typing'); if (t) t.textContent = on ? bot() + ' 正在输入…' : '' }
 
-// ——引用：右键气泡 → 菜单 → 引用；发送后气泡里带被引用的那条——
+// 引用：右键气泡 → 菜单 → 引用；发送后气泡里带被引用的那条。
 function quoteLabelOf(q) { return q && q.who === 'bot' ? bot() : '你' }
 
 function quoteTextOfMessage(m) {
@@ -795,7 +784,7 @@ async function focusQuoted(id) {
   const find = (mid) => document.querySelector('.msg[data-id="' + cssId(mid) + '"]')
   let node = find(key)
   if (!node) {
-    // 被引用的那条可能在旧分片里：先问服务端它还在不在，再往前翻页直到翻到。
+    // 被引用的消息可能在旧分片里：先定位，再往前翻页直到找到。
     const loc = await api('/api/messages/locate?id=' + encodeURIComponent(key))
     if (!loc || !loc.ok) { toast(loc?.reason || '那条消息已经找不到了', 'err'); return }
     const fullId = String((loc.message && loc.message.id) || key)
@@ -803,7 +792,7 @@ async function focusQuoted(id) {
     let guard = 0
     while (!(node = find(fullId)) && historyState.hasMore && guard++ < 200) {
       const before = historyState.oldestAt || 0
-      // 目标比当前最老的还新却找不到，说明它被过期清理了，别再翻了。
+      // 目标比当前最老分片还新却没找到，说明已被过期清理，停止翻页。
       if (targetT && before && targetT > before) break
       const more = await loadOlder()
       if (!more) break
@@ -884,7 +873,7 @@ async function sendImage(e) {
   const f = e.target.files && e.target.files[0]
   e.target.value = ''
   if (!f) return
-  // 从「图片」入口选了非图片文件 → 转走文件确认流程（用户常从图片按钮发文件）
+  // 图片入口选到非图片文件时，转走文件确认流程
   if (f.type && !f.type.startsWith('image/')) return confirmAndSendFiles([f])
   if (f.size > 10 * 1024 * 1024) return toast('图片太大了（最多 10MB）', 'err')
   const rd = new FileReader()
@@ -897,10 +886,9 @@ async function sendImage(e) {
   rd.readAsDataURL(f)
 }
 
-// 「＋ 文件」：任意后缀文件（///）。不设业务上限，选完先弹确认框列每个文件大小，
-// 确认后才发。唯一硬限制 = 后端请求体 32MB（base64），约 24MB 原文件。
-// 真凶：e.target.files 是「活的」FileList，先清空 input 会让它变空 → 永远静默 return。
-// 必须先把文件展开成数组快照再清空。
+// 「＋ 文件」接受任意类型文件：选完先弹确认框列出文件与大小，确认后才发。
+// 唯一硬限制是后端请求体 32MB（base64），约 24MB 原文件。
+// e.target.files 是活的 FileList，清空 input 后立即变空：必须先展开成数组快照再清空。
 async function sendFiles(e) {
   const list = e.target.files ? [...e.target.files] : []
   e.target.value = ''
@@ -921,13 +909,13 @@ async function confirmAndSendFiles(list) {
     const totalB64 = items.reduce((n, i) => n + i.data.length, 0)
     showFileConfirm(items, totalRaw, totalB64)
   } catch (err) {
-    // 任何异常都变成可见红字，别静默吞掉（排查）
+    // 读取异常用 toast 呈现，不静默吞掉
     toast('文件读取出错了：' + (err && err.message ? err.message : String(err)), 'err')
     console.error('confirmAndSendFiles 失败', err)
   }
 }
 
-// 发送前确认：逐个列文件名与大小 + 总计，点「发送」才真发。不用 confirm()（DSH 内嵌页会拦）。
+// 发送前弹层逐个列文件与大小，点「发送」才发；不用 confirm()（DSH 内嵌页会拦）。
 function showFileConfirm(items, totalRaw, totalB64) {
   const HARD_B64 = 30 * 1024 * 1024 // 请求体 32MB 的安全边际
   const over = totalB64 > HARD_B64
@@ -958,18 +946,19 @@ function showFileConfirm(items, totalRaw, totalB64) {
 let streamRetryTimer = null
 let streamRetries = 0
 let streamWasDown = false
+let stateTimer = null // /api/state 轮询定时器，全局唯一，boot 重入先清旧的
 
 async function connectStream() {
   if (stream) { try { stream.close() } catch (err) {} ; stream = null }
   if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null }
-  // #12：token 不进 URL。先换一张一次性 ticket，再开 EventSource；换不到才退回旧参数（兼容旧服务端）。
+  // token 不进 URL：先取一次性 ticket 再开 EventSource。
   let url = BASE + '/api/stream'
   try {
     const r = await api('/api/stream-ticket', { method: 'POST', body: {} })
     if (!(r && r.ok && r.ticket)) throw new Error((r && r.reason) || '拿不到票据')
     url += '?ticket=' + encodeURIComponent(r.ticket)
   } catch (err) {
-    // C12：不再回退 ?token=（token 不进 URL）。取票失败按断线处理，退避后重连。
+    // 不回退 ?token=：取票失败按断线处理，退避后重连。
     if (!streamWasDown) { streamWasDown = true; toast('实时连接凭证获取失败，正在重试…', 'err') }
     const wait = Math.min(30000, 1000 * Math.pow(2, Math.min(5, streamRetries++)))
     streamRetryTimer = setTimeout(connectStream, wait)
@@ -988,7 +977,7 @@ async function connectStream() {
     } else if (ev.type === 'typing') {
       if (currentView === 'chat') setTyping(Boolean(ev.on))
     } else if (ev.type === 'history') {
-      // 服务端过期清理 / 分片边界变了：把客户端里比 droppedBefore 更早的气泡也删掉
+      // 服务端过期清理或分片边界变化时，同步删掉客户端比 droppedBefore 更早的气泡
       if (!ev.chatId || !me || String(ev.chatId) === String(me.subject)) {
         const before = Number(ev.droppedBefore || 0)
         const box = $('#msgs')
@@ -1001,11 +990,10 @@ async function connectStream() {
         if (currentView === 'chat') renderHistoryMore()
       }
     } else if (ev.type === 'azone') {
-      // 空间有新动静（Ta 回了留言等），在空间页就原地刷新，不用切页面
+      // 空间有新动静时，若正停在空间页就原地刷新
       if (currentView === 'diary') loadDiary()
     } else if (ev.type === 'rotate') {
-      // B9：轮换只换会话、聊天记录原地保留（不再归档）。提示不能再写「已归档」，
-      // 但仍要说明「接下来是新的一段」，否则用户会以为旧记录被清空了。
+      // 轮换只换会话，旧记录原地保留；提示要说明换到了新的一段，避免用户以为记录被清空。
       if (!ev.chatId || !me || String(ev.chatId) === String(me.subject)) {
         if (currentView === 'chat') {
           loadMessages()
@@ -1021,8 +1009,8 @@ async function connectStream() {
     streamWasDown = false
     streamRetries = 0
   }
-  // 断线自愈：不能依赖 EventSource 自己的重连——url 里的 ticket 已被消费，重连只会 401 然后 CLOSED。
-  // 这里关掉旧连接、换新 ticket、按指数退避重连（1s→2s→4s→…最多 30s）。
+  // 断线自愈：不能依赖 EventSource 自带重连——ticket 一次性，重连只会 401 后 CLOSED。
+  // 这里关旧连接、取新 ticket、按指数退避重连（1s 起步，上限 30s）。
   stream.onerror = () => {
     if (stream) { try { stream.close() } catch (err) {} ; stream = null }
     if (!streamWasDown) { streamWasDown = true; toast('连接断了，正在自动重连…', 'err') }
@@ -1032,7 +1020,7 @@ async function connectStream() {
   }
 }
 
-// B10：DSH 内嵌页会拦原生 confirm()（见发送确认处的注释），二次确认统一用页内弹层。
+// DSH 内嵌页会拦原生 confirm()，二次确认统一用页内弹层。
 function askConfirm(message) {
   return new Promise((resolve) => {
     const ov = document.createElement('div')
@@ -1126,22 +1114,24 @@ function pickAudioFile() {
   inp.click()
 }
 
-function openInBrowser() {
-  const url = location.origin + location.pathname + '?token=' + encodeURIComponent(token || '')
-  let w = null
-  try { w = window.open(url, '_blank') } catch (e) {}
-  if (!w && navigator.clipboard) {
-    navigator.clipboard.writeText(url).then(() => toast('弹窗被拦了，地址已复制，粘到浏览器里打开'), () => toast('弹窗被拦了', 'err'))
-  }
-  return w
+function micPermissionDialog() {
+  const box = document.createElement('div')
+  box.className = 'mini-confirm'
+  box.innerHTML = '<div><div class="mc-title">未获取到麦克风权限，原因可能如下：</div>' +
+    '<ol class="mc-reasons"><li>使用了DSH内嵌页，请使用浏览器或客户端访问</li><li>访问地址路径并非127.0.0.1/localhost，还请配置SSL后再试</li><li>未给浏览器授予麦克风权限</li></ol></div>' +
+    '<div class="mc-row"><button class="primary small" data-ok>知道了</button></div>'
+  document.body.appendChild(box)
+  box.querySelector('[data-ok]').onclick = () => box.remove()
 }
 
 function setupVoiceButton() {
   const btn = $('#tool-voice')
   if (!btn) return
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { btn.title = '这个环境不支持录音'; return }
+  const micApi = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
+  if (!micApi) btn.title = '当前环境无法使用麦克风'
   let rec = null
   btn.onclick = async () => {
+    if (!micApi) { micPermissionDialog(); return }
     if (rec) { await rec.stop(); rec = null; return }
     try {
       rec = await startPcmRecording(btn)
@@ -1149,8 +1139,7 @@ function setupVoiceButton() {
       rec = null
       const name = (e && e.name) || ''
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-        toast('当前窗口没有麦克风权限，请在浏览器中打开后再录音', 'err')
-        setTimeout(() => confirmAction('用新窗口打开 AuraLife 再录？（这个窗口留着不动）', openInBrowser), 250)
+        micPermissionDialog()
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         toast('没找到麦克风', 'err')
       } else {
@@ -1307,7 +1296,7 @@ function bindDiaryEvents(body) {
       const text = (inp?.value || '').trim()
       if (!text) return
       const r = await api('/api/diary/comment', { method: 'POST', body: { entryId: eid, text } })
-      toast(r.ok ? '留言好了' : (r.reason || r.message || '没发出去'), r.ok ? '' : 'err')
+      toast(r.ok ? '已留言' : (r.reason || r.message || '留言失败'), r.ok ? '' : 'err')
       loadDiary()
     }
   }
@@ -1324,7 +1313,7 @@ let memTab = 'facts'
 function renderMemory(main) {
   paneShell(main, '记忆',
     '<div class="mem-tabs" id="mem-tabs">' +
-    ['facts|事实', 'episodes|事件', 'edges|联想'].map((x) => {
+    ['facts|事实', 'episodes|事件', 'edges|联想', 'decay|衰减'].map((x) => {
       const [id, label] = x.split('|')
       return '<button data-mtab="' + id + '" class="' + (memTab === id ? 'on' : '') + '">' + label + '</button>'
     }).join('') + '</div>')
@@ -1338,6 +1327,39 @@ function renderMemory(main) {
   loadMemory()
 }
 
+async function downloadBackup() {
+  const btn = $('#backup-btn')
+  if (btn) { btn.disabled = true; btn.textContent = '正在打包…' }
+  try {
+    const headers = {}
+    if (token) headers.authorization = 'Bearer ' + token
+    const res = await fetch(BASE + '/api/backup', { method: 'POST', headers })
+    if (!res.ok) { toast('备份没成功（' + res.status + '）', 'bad'); return }
+    const blob = await res.blob()
+    const m = (res.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = m ? m[1] : 'auralife-backup.zip'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+    toast('备份已开始下载')
+  } catch (e) {
+    toast('备份没成功：' + (e.message || e), 'bad')
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '备份全部数据' }
+  }
+}
+
+function sectionData() {
+  return '<div class="section"><h3>备份</h3><div class="body">' +
+    '<div class="row"><label>全量备份</label><div class="ctl"><button class="primary small" id="backup-btn">备份全部数据</button></div></div>' +
+    '<div class="row"><label>包含</label><div class="ctl"><span class="muted">数据目录里的所有文件：记忆（含冷箱）、聊天记录、媒体、设置、人格、用户，不筛减</span></div></div>' +
+    '<div class="row"><label>恢复</label><div class="ctl"><span class="muted">停用插件（或退出 DSH），把压缩包里的 auralife-backup-…/ 覆盖到数据目录 auralife/，再启动</span></div></div>' +
+    '</div></div>'
+}
+
 const SRC_LABEL = { told: '你说过', inferred: '我推测', self_did: '我自己做的', manual: '手动', imagined: '想象的' }
 
 async function loadMemory() {
@@ -1345,17 +1367,17 @@ async function loadMemory() {
   if (!body) return
   const r = await api('/api/memory')
   if (!r.ok) { body.innerHTML = '<div class="empty">' + esc(r.reason || '读不到') + '</div>'; return }
-  // 记忆内容包一层 .mem-sheet 玻璃底，别让文字糊在背景上
+  // 记忆内容包一层 .mem-sheet 玻璃底，避免文字糊在背景上
   const wrap = (html) => '<div class="mem-sheet">' + html + '</div>'
   if (memTab === 'episodes') { body.innerHTML = wrap(renderEpisodes(r)); return }
   if (memTab === 'edges') { body.innerHTML = wrap(renderEdges(r)); return }
+  if (memTab === 'decay') { body.innerHTML = wrap(renderDecay(r)); return }
   body.innerHTML = wrap(renderFacts(r))
 }
 
 function renderFacts(r) {
   const facts = r.facts || []
   const supersededIds = new Set(facts.filter((f) => f.supersedes).map((f) => String(f.supersedes)))
-  // 头注与只读说明整段删除（用户要求）
   return facts.length ? facts.map((f) => {
       const dead = Boolean(f.invalidAt) || supersededIds.has(String(f.id))
       const isNew = Boolean(f.supersedes)
@@ -1365,7 +1387,7 @@ function renderFacts(r) {
         ' <span>' + esc(fmtDay(f.t0)) + ' · ' + esc(SRC_LABEL[f.src] || f.src || '') + ' · 信度 ' + Math.round((f.conf || 0) * 100) + '%' + (f.archived ? ' · 硬档' : '') + '</span>' +
         (dead ? ' <span class="mem-tag">已失效</span>' : '') + (isNew ? ' <span class="mem-tag">新版本</span>' : '') +
         '</div></div></div>'
-    }).join('') : '<div class="empty">还没有记忆，聊几句就有了。</div>'
+    }).join('') : '<div class="empty">还没有记忆</div>'
 }
 
 function renderEpisodes(r) {
@@ -1374,7 +1396,7 @@ function renderEpisodes(r) {
     (eps.length ? eps.map((e) => '<div class="mem-row"><div class="mem-text">' + esc(e.summary || '（无摘要）') +
       '<div class="mem-meta">' + esc(fmtDay(e.t0)) + (e.t1 && e.t1 !== e.t0 ? ' – ' + esc(fmtDay(e.t1)) : '') +
       ' · 重要度 ' + Math.round((e.salience || 0) * 100) + '%' +
-      ((e.tags || []).map((t) => '<span class="mem-tag">' + esc(t) + '</span>').join('')) + '</div></div></div>').join('') : '<div class="empty">还没有事件，聊完会把一段对话自动合成一个事件。</div>')
+      ((e.tags || []).map((t) => '<span class="mem-tag">' + esc(t) + '</span>').join('')) + '</div></div></div>').join('') : '<div class="empty">还没有事件</div>')
 }
 
 function renderEdges(r) {
@@ -1386,14 +1408,48 @@ function renderEdges(r) {
   const KIND = { evidence: '证据', assoc: '相关' }
   return '<div class="mem-head"><span class="muted" style="font-size:12px">共 ' + edges.length + ' 条联想 · 凌晨重放时把相关的事连起来，回忆时顺藤摸瓜</span></div>' +
     (edges.length ? edges.map((e) => '<div class="mem-row"><div class="mem-text">' + esc(name(e.a)) + ' ↔ ' + esc(name(e.b)) +
-      '<div class="mem-meta">' + esc(KIND[e.kind] || e.kind) + ' · 强度 ' + Math.round((e.w || 0) * 100) + '%' + (e.why ? ' · ' + esc(e.why) : '') + '</div></div></div>').join('') : '<div class="empty">还没有联想，凌晨重放时会自动建立。</div>')
+      '<div class="mem-meta">' + esc(KIND[e.kind] || e.kind) + ' · 强度 ' + Math.round((e.w || 0) * 100) + '%' + (e.why ? ' · ' + esc(e.why) : '') + '</div></div></div>').join('') : '<div class="empty">还没有联想</div>')
+}
+
+// 衰减可视化：清晰度条和倒计时都是后端按遗忘/冷箱同款公式算的，这里只管画。
+function renderDecay(r) {
+  const d = r.decay || {}
+  const bar = (pct, extra) => '<div class="decay-bar"><div class="decay-fill' + (extra || '') + '" style="width:' + Math.max(2, Math.min(100, pct)) + '%"></div></div>'
+  const facts = (d.facts || []).map((f) => {
+    const pct = Math.round(f.r * 100)
+    const grade = pct >= 60 ? '' : pct >= 25 ? ' mid' : ' low'
+    const countdown = f.pendingForget ? '已在遗忘线下，下次凌晨整理会淡掉（再想起就续上）'
+      : f.fadeDays != null ? '不再被提起的话约 ' + f.fadeDays + ' 天后' + (f.archived ? '磨灭' : '模糊')
+        : '刚想起过，还很清晰'
+    return '<div class="mem-row"><div class="mem-text">' + esc(f.text) +
+      '<div class="mem-meta">' + (f.archived ? '<span class="mem-tag">硬档</span>' : '') +
+      esc((f.archived ? '烙印清晰度 ' : '清晰度 ') + pct + '% · ' + countdown) + '</div>' +
+      bar(pct, grade) + '</div></div>'
+  }).join('')
+  const eps = (d.episodes || []).map((e) => {
+    const pct = e.anchored ? 100 : Math.round(((e.leftDays ?? 0) / (e.keepDays || 1)) * 100)
+    const label = e.anchored ? '和记得的事连着，不会自己退场'
+      : (e.leftDays ?? 0) <= 0 ? '已在退场边缘，下次凌晨整理收进冷箱'
+        : '再过约 ' + e.leftDays + ' 天没被想起就收进冷箱'
+    return '<div class="mem-row"><div class="mem-text">' + esc(e.summary || '（无摘要）') +
+      '<div class="mem-meta">' + esc(fmtDay(e.t0)) + ' · ' + esc(label) + '</div>' +
+      bar(pct, pct < 25 ? ' low' : pct < 60 ? ' mid' : '') + '</div></div>'
+  }).join('')
+  const cold = d.cold || { rows: 0, shards: [] }
+  const coldLine = cold.rows
+    ? '已收进 ' + cold.rows + ' 行退场的记忆：' + cold.shards.map((s) => esc(s.file) + '（' + s.rows + ' 行）').join('、') + '。翻箱：数据目录 mem/cold/。'
+    : '还是空的——退场的旧事、旧梦和被取代的旧想法都会收在这里，翻箱可查（mem/cold/）。'
+  return '<div class="mem-head"><span class="muted" style="font-size:12px">记忆都会慢慢淡去，被想起就会重新清晰。这里画的，就是每晚整理时真正在跑的规律。</span></div>' +
+    '<h3 class="decay-h">事实</h3>' + (facts || '<div class="empty">还没有记忆</div>') +
+    '<h3 class="decay-h">事件和梦</h3>' + (eps || '<div class="empty">还没有事件</div>') +
+    '<h3 class="decay-h">冷箱</h3><div class="empty">' + coldLine + '</div>'
 }
 
 function openSettings() { switchView('settings') }
 
-// 架构定位：模块 ≠ 插件。除「器官」外全部固化——web/客户端写死模块清单与页面；
-// 器官是唯一全插件：按 Ta 写出的器官声明动态加载（清单、工具、设置表单都走 /api/organs）。
-// 后端 modules.js 仍广播 /api/modules 给外部程序，但本 web 面板不再依赖它渲染。
+// 架构定位：除「器官」外模块全部固化——web/客户端写死模块清单与页面；
+// 器官按 Ta 写出的声明动态加载（清单、工具、设置表单都走 /api/organs）。
+// 后端 modules.js 仍广播 /api/modules 供外部程序使用，本面板不依赖它渲染。
 const SETTINGS_MODULES = [
   // 设置页只留「有内容可配」的模块，且不出现介绍类文案；生命相关全在生命页。
   { id: 'chat', name: '聊天', kind: 'bridge', settings: [
@@ -1426,12 +1482,11 @@ function renderSettings(main) {
     bindSectionEvents($('#cfg-detail'))
     return
   }
-  // web 面板写死模块清单，不再请求 api/modules（后端广播保留给外部程序/客户端）。
-  // 删掉「模块开关」汇总页——四个开关只出现在各自模块页顶部（TTS/STT/生图/提示音）。
   const items = []
   for (const m of SETTINGS_MODULES.filter((x) => x.kind === 'bridge')) items.push({ id: m.id, label: m.name, html: sectionModule(m) })
   for (const m of SETTINGS_MODULES.filter((x) => x.kind === 'life')) items.push({ id: m.id, label: m.name, html: sectionModule(m) })
   items.push({ id: '__system__', label: '系统', html: sectionSwitch('总开关', 'enabled', '关掉后 Ta 休眠：不回复、不搭话、不整理记忆；再打开会从刚才的状态继续') + sectionModel() + sectionGuests() + sectionAccount() + sectionLogs() })
+  items.push({ id: '__data__', label: '数据', html: sectionData() })
   items.push({ id: '__about__', label: 'AuraLife', html: sectionAbout() })
   window._cfgItems = items
   const nav = $('#cfg-nav')
@@ -1446,7 +1501,7 @@ function renderSettings(main) {
 }
 
 function showCfgItem(id) {
-  // 每次切换都重算该模块的 html——否则主档卡的选中标记停留在旧快照（cfg 已变但 html 没变）。
+  // 每次切换重算该模块 html，否则主档卡的选中标记停留在旧快照。
   const m = SETTINGS_MODULES.find((x) => x.id === id)
   if (m) {
     const it = (window._cfgItems || []).find((x) => x.id === id)
@@ -1464,6 +1519,8 @@ function showCfgItem(id) {
     if (cp) return changePassword()
     const lo = e.target.closest('#logout')
     if (lo) return logout()
+    const bp = e.target.closest('#backup-btn')
+    if (bp) return downloadBackup()
   }
   bindSectionEvents(box)
   applyWhen(box)
@@ -1477,13 +1534,7 @@ function setPath(obj, key, v) {
   return obj
 }
 
-// 模块开关总览页已删除开关收窄后只有 tts/stt/imagegen/sound 四个开关，
-// 且就放在各自模块页顶部；总开关移进「系统」页。sectionModuleSwitches 无引用。
-
-
-// 单模块设置页（左侧栏点进来）：头部 + schema 各项 + 复杂 UI。
-// 只有 tts/stt/imagegen/sound 有启用开关；其余模块不渲染开关行。
-// 不渲染介绍文案（description/capabilities/hint 都不再显示）。
+// 单模块设置页：schema 各项 + 模块专属 UI；仅 tts/stt/imagegen/sound 渲染启用开关，不渲染介绍文案。
 function sectionModule(m) {
   const isSwitchable = ['tts', 'stt', 'imagegen', 'sound'].includes(m.id)
   const switchRow = () => {
@@ -1514,9 +1565,6 @@ function sectionModule(m) {
     '</div></div>'
 }
 
-// 头像与背景区块已拆走——背景就是 web 模块的「背景图」行；头像移进生命 → 人格「形象」区。
-
-
 function saveConfig() {
   const b = collectConfig()
   const mv = $('#model-sel')?.value
@@ -1526,14 +1574,20 @@ function saveConfig() {
     b.model.provider = mm.provider
     b.model.model = mm.model
   }
-  // 思考强度选了「自定义」时，把自定义值合并进 reasoningEffort
-  if (b.model && String(b.model.reasoningEffortCustom || '').trim()) {
-    b.model.reasoningEffort = String(b.model.reasoningEffortCustom).trim()
+  // 「自定义」档：实际值写入 reasoningEffort 供运行时，reasoningEffortCustom 留作界面回填；选回预设时清空防残留。
+  if (b.model) {
+    const custom = String(b.model.reasoningEffortCustom || '').trim()
+    if (custom) {
+      b.model.reasoningEffort = custom
+      b.model.reasoningEffortCustom = custom
+    } else {
+      if (b.model.reasoningEffort === 'custom') b.model.reasoningEffort = 'low'
+      b.model.reasoningEffortCustom = ''
+    }
   }
-  if (b.model) delete b.model.reasoningEffortCustom
   const keep = scrollState()
   api('/api/config', { method: 'PATCH', body: b }).then(async (r) => {
-    toast(r.ok ? '存好了' : (r.reason || '没存上'), r.ok ? '' : 'err')
+    toast(r.ok ? '已保存' : (r.reason || '保存失败'), r.ok ? '' : 'err')
     if (!r.ok) return
     cfg = r.config
     applyTheme()
@@ -1639,15 +1693,15 @@ document.addEventListener('loadedmetadata', (e) => {
 
 function sectionSound() {
   return '<div class="section"><h3>提示音</h3><div class="body">' +
-    rowSwitch('Ta来消息时响', 'sound.onIncoming') +
-    rowSelect('来消息的音', 'sound.incoming', TONES) +
-    rowWhen('sound.incoming:custom', rowInput('来消息的音频地址', 'sound.incomingUrl', 'http(s) 地址，或者本机的 /xxx.mp3')) +
+    rowSwitch('Ta 来消息时响', 'sound.onIncoming') +
+    rowSelect('音效', 'sound.incoming', TONES) +
+    rowWhen('sound.incoming:custom', rowInput('自定义音效地址', 'sound.incomingUrl', 'http(s) 地址，或者本机的 /xxx.mp3')) +
     rowSwitch('我发消息时响', 'sound.onSend') +
-    rowSelect('我发消息的音', 'sound.outgoing', TONES) +
-    rowWhen('sound.outgoing:custom', rowInput('我发消息的音频地址', 'sound.outgoingUrl', '同上')) +
-    '<div class="row"><label>来消息音量</label><div class="ctl"><input type="number" step="0.1" min="0" max="1" data-key="sound.inVolume" />' +
+    rowSelect('音效', 'sound.outgoing', TONES) +
+    rowWhen('sound.outgoing:custom', rowInput('自定义音效地址', 'sound.outgoingUrl', '同上')) +
+    '<div class="row"><label>Ta 消息音量</label><div class="ctl"><input type="number" step="0.1" min="0" max="1" data-key="sound.inVolume" />' +
     '<button class="ghost small" data-tone="in">试听</button></div></div>' +
-    '<div class="row"><label>发消息音量</label><div class="ctl"><input type="number" step="0.1" min="0" max="1" data-key="sound.outVolume" />' +
+    '<div class="row"><label>我的消息音量</label><div class="ctl"><input type="number" step="0.1" min="0" max="1" data-key="sound.outVolume" />' +
     '<button class="ghost small" data-tone="out">试听</button></div></div>' +
     '</div></div>'
 }
@@ -1666,7 +1720,7 @@ function sectionModel() {
     '</div></div>'
 }
 
-// 背景图 = 上传（存服务端文件，任何浏览器打开都同步显示；客户端不参与）。
+// 背景图上传后存服务端，任何浏览器打开都同步显示；客户端不参与。
 function sectionWebBg() {
   const has = (cfg?.theme?.background || '') === 'local'
   return '<div class="row"><label>背景图</label><div class="ctl">' +
@@ -1676,7 +1730,7 @@ function sectionWebBg() {
     '</div></div>'
 }
 
-// 左栏独立「AuraLife」项——版本正常读，无说明无文档，展示宿主版本与宿主操作系统。
+// 左栏「AuraLife」项：展示本面板版本、宿主版本与宿主操作系统。
 function sectionAbout() {
   return '<div class="section"><h3>AuraLife</h3><div class="body">' +
     '<div class="row"><label>版本</label><div class="ctl"><span class="muted" id="about-version">…</span></div></div>' +
@@ -1707,8 +1761,7 @@ function rowSwitch(label, key, hint) {
     (hint ? '<span class="muted" style="font-size:12px">' + esc(hint) + '</span>' : '') + '</div></div>'
 }
 
-// TTS 主档四选一（关 / edgetts / win 语音 / 自定义接口）。
-// 「自定义」= provider 落 'custom' + local.tts 开；怎么配见 Interface.md。
+// TTS 主档四选一；「自定义」= provider 'custom' + local.tts 开，配置见 Interface.md。
 const TTS_MAIN = [
   { id: 'off', title: '关', desc: '不发语音' },
   { id: 'edge', title: 'edgetts', desc: '微软 edge-tts，在线，音色自然', badge: true },
@@ -1742,8 +1795,7 @@ const EDGE_VOICES = [
   ['zh-TW-YunJheNeural', '雲哲 · 台湾男声'],
 ]
 
-// 生图主档三选一（关 / 代码画 / 自定义接口）。
-// 自定义 = provider 落 'custom' + local.image 开；怎么配见 Interface.md。
+// 生图主档三选一；「自定义」= provider 'custom' + local.image 开，配置见 Interface.md。
 const IMG_MAIN = [
   { id: 'off', title: '关', desc: '不画图' },
   { id: 'code', title: '代码画', desc: '让 Ta 写代码画，不连任何服务' },
@@ -1759,7 +1811,7 @@ const imgMainId = () => {
 // STT 主档三选一（关 / dsh 自带 / 自定义接口）。落 config voice.asr：'off'|'dsh'|'custom'。
 const STT_MAIN = [
   { id: 'off', title: '关', desc: '不转写语音，听到就听到' },
-  { id: 'dsh', title: 'dsh 自带', desc: 'DSH 平台自带识别，桌面版可用' },
+  { id: 'dsh', title: 'dsh 自带', desc: 'DSH 内置语音识别' },
   { id: 'custom', title: '自定义接口', desc: '连你自己的 ASR 服务，根据 Interface.md 配置' },
 ]
 const sttMainId = () => (cfg?.voice?.asr === 'custom' ? 'custom' : cfg?.voice?.asr === 'dsh' ? 'dsh' : 'off')
@@ -1772,7 +1824,6 @@ function rowSlider(label, key, min, max, step, unit, hint) {
 }
 
 function sectionListen() {
-  // STT 三档（关 / dsh 自带 / 自定义接口），落 config voice.asr = 'off'|'dsh'|'custom'
   const cur = sttMainId()
   const cards = STT_MAIN.map((c) =>
     '<button type="button" class="tts-card' + (c.id === cur ? ' on' : '') + '" data-stt-main="' + c.id + '">' +
@@ -1797,14 +1848,13 @@ async function loadAsrState() {
 }
 
 function sectionVoice() {
-  // TTS 主档四选一（关 / edgetts / win 语音 / 自定义接口）
   const cur = ttsMainId()
   const mainCards = TTS_MAIN
     .filter((c) => !c.winOnly || (window._platform || '') === 'win32')
     .map((c) =>
       '<button type="button" class="tts-card' + (c.id === cur ? ' on' : '') + '" data-tts-main="' + c.id + '">' +
       '<b>' + esc(c.title) + '</b><small>' + esc(c.desc) + '</small>' +
-      (c.badge ? '<em class="tts-badge" data-edge-badge>还没装</em>' : '') + '</button>').join('')
+      (c.badge ? '<em class="tts-badge" data-edge-badge>未装</em>' : '') + '</button>').join('')
   return '<div class="section"><h3>语音合成（TTS）</h3><div class="body">' +
     '<div class="tts-cards">' + mainCards + '</div>' +
     '<input type="hidden" data-key="voice.provider" />' +
@@ -1822,7 +1872,6 @@ function sectionVoice() {
 }
 
 function sectionImageGen() {
-  // 生图主档三选一（关 / 代码画 / 自定义接口）
   const cur = imgMainId()
   const mainCards = IMG_MAIN.map((c) =>
     '<button type="button" class="tts-card' + (c.id === cur ? ' on' : '') + '" data-img-main="' + c.id + '">' +
@@ -1854,7 +1903,6 @@ function sectionGuests() {
     '<div class="row"><label>创建客人</label><div class="ctl">' +
     '<input type="text" id="g-u" placeholder="用户名（区分大小写）" style="max-width:190px" />' +
     '<input type="text" id="g-d" placeholder="称呼" style="max-width:100px" />' +
-    '<select id="g-level"><option value="social">只聊天和空间</option></select>' +
     '<button class="primary small" id="g-create">创建</button></div></div>' +
     '<div id="guest-list"></div></div></div>'
 }
@@ -1896,16 +1944,16 @@ async function loadEdgeState() {
   const badge = document.querySelector('[data-edge-badge]')
   const mark = (t) => { if (badge) badge.textContent = t }
   if (!r.ok) { el.textContent = '查不到'; mark('查不到'); return }
-  el.textContent = r.installed ? '已装好，可以直接用' : '还没装'
-  mark(r.installed ? '已装' : '还没装')
+  el.textContent = r.installed ? '已安装，可以直接用' : '未安装'
+  mark(r.installed ? '已装' : '未装')
   if (btn) {
     btn.textContent = r.installed ? '重装' : '安装'
     btn.onclick = async () => {
       btn.disabled = true
-      el.textContent = '正在装，可能要几分钟…'
+      el.textContent = '正在安装，可能需要几分钟…'
       const r2 = await api('/api/voice/edge', { method: 'POST' })
       btn.disabled = false
-      toast(r2.ok ? '装好了' : (r2.reason || '没装上'), r2.ok ? '' : 'err')
+      toast(r2.ok ? '安装完成' : (r2.reason || '安装失败'), r2.ok ? '' : 'err')
       loadEdgeState()
     }
   }
@@ -1941,10 +1989,10 @@ function bindCards(root, attr, key) {
       root.querySelectorAll('[' + attr + ']').forEach((x) => x.classList.toggle('on', x === b))
       applyWhen(root)
       if (key === 'voice.provider' && (id === 'edge' || id === 'auto')) loadEdgeState()
-      // 直连服务小卡点选即时生效（主档卡的 PATCH 由 bindTtsMain/bindImgMain 处理）
+      // 点选即时生效，直接 PATCH 该键；主档卡的 PATCH 走 bindMainCards
       api('/api/config', { method: 'PATCH', body: setPath({}, key, id) }).then((r) => {
         if (r.ok) cfg = r.config
-        else toast(r.reason || '没存上', 'err')
+        else toast(r.reason || '保存失败', 'err')
       })
     }
   })
@@ -1963,14 +2011,13 @@ function bindMainCards(root, attr, patchOf, after) {
           toast('已生效')
           showCfgItem(window._curCfgItem)
           if (after) after(id)
-        } else toast(r.reason || '没存上', 'err')
+        } else toast(r.reason || '保存失败', 'err')
       })
     }
   })
 }
 
 function bindTtsCards(root) {
-  // 主档四选一：关 / edgetts / win 语音 / 自定义接口
   bindMainCards(root, 'data-tts-main', (id) => {
     if (id === 'off') return { voice: { enabled: false } }
     if (id === 'edge') return { voice: { enabled: true, provider: 'edge' }, local: { tts: false } }
@@ -1995,6 +2042,10 @@ function bindTtsCards(root) {
 
 function bindSectionEvents(box) {
   if (cfg) {
+    // 思考强度可能是预设外的自定义值（如 medium）：select 回填 custom，真实值回填自定义框
+    const effortSel = box.querySelector('[data-key="model.reasoningEffort"]')
+    const effort = String(cfg?.model?.reasoningEffort ?? '')
+    const effortIsCustom = Boolean(effort) && !(effortSel && Array.from(effortSel.options).some((o) => o.value === effort))
     box.querySelectorAll('[data-key]').forEach((el) => {
       const key = el.dataset.key
       const v = key.split('.').reduce((o, k) => (o == null ? o : o[k]), cfg)
@@ -2002,7 +2053,9 @@ function bindSectionEvents(box) {
         // stt 开关写的是字符串档位（'dsh'/'off'/'custom'），checked 语义 = 非 off
         if (el.dataset.sttToggle) el.checked = v !== 'off'
         else el.checked = Boolean(v)
-      } else if (v != null) el.value = v
+      } else if (key === 'model.reasoningEffort' && effortIsCustom) el.value = 'custom'
+      else if (key === 'model.reasoningEffortCustom') el.value = effortIsCustom ? effort : String(v ?? '')
+      else if (v != null) el.value = v
     })
     const ms = box.querySelector('#model-sel')
     if (ms) {
@@ -2024,7 +2077,7 @@ function bindSectionEvents(box) {
     }
   })
   bindTtsCards(box)
-  // 生图/STT 主档卡（关/代码画/自定义、关/dsh自带/自定义）；自定义档直接启用 local 槽
+  // 生图/STT 主档卡；自定义档直接启用 local 槽
   bindMainCards(box, 'data-img-main', (id) => {
     if (id === 'off') return { imageGen: { enabled: false } }
     if (id === 'code') return { imageGen: { enabled: true, provider: 'code' }, local: { image: false } }
@@ -2053,11 +2106,11 @@ function bindSectionEvents(box) {
       api('/api/config', { method: 'PATCH', body: setPath({}, key, v) }).then((r) => {
         if (r.ok) {
           cfg = r.config
-          toast((el.type === 'checkbox' ? (v ? '开' : '关') : v) + ' 已生效')
+          toast('已生效')
           // 开关类立即重渲染当前页（主档卡/选中标记要跟着变）；滑条/输入不重渲染避免打断操作
           if (el.type === 'checkbox' || el.tagName === 'SELECT') showCfgItem(window._curCfgItem)
         } else {
-          toast(r.reason || '没存上', 'err')
+          toast(r.reason || '保存失败', 'err')
           if (el.type === 'checkbox') el.checked = !el.checked
         }
       })
@@ -2185,7 +2238,7 @@ async function loadGuests() {
   if (create) create.onclick = async () => {
     const username = ($('#g-u')?.value || '').trim()
     if (!username) return toast('先填个用户名', 'err')
-    // 客人只有「只聊天和空间」一档（full 只属于主人本人，#4/#44）。
+    // 客人只有「只聊天和空间」一档；full 只属于主人本人。
     const r2 = await api('/api/guests', { method: 'POST', body: { username, displayName: ($('#g-d')?.value || '').trim() || username } })
     if (r2.ok) {
       toast('创建好了，一次性密码：' + r2.password)
@@ -2252,7 +2305,8 @@ async function boot({ silent = false } = {}) {
   if (!me) { showGate('login'); bindLogin(); return }
   await enterApp()
   // Ta 改了名字/身份之后不用关页面：30s 轮询 /api/state，聊天页头部名字自动跟上
-  setInterval(async () => {
+  if (stateTimer) clearInterval(stateTimer)
+  stateTimer = setInterval(async () => {
     const r = await api('/api/state')
     if (!r || !r.ok) return
     botState = r

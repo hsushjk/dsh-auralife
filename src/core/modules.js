@@ -1,15 +1,15 @@
-// core/modules.js — 模块注册表（DESIGN-modular.md §2）。
+// core/modules.js — 模块注册表。
 //
 // auralife = 两个 core：
 //   bridge = 人机交互桥梁（用户可配技术接入）；
 //   life   = 机（生命 + 记忆，用户只能开关，内部运行不可干预）。
 //
 // 每个模块：{ id, name, kind, core, defaultOn, description, capabilities[], settings[] }。
-// settings 的 key 对应 config 里的路径（前端动态渲染时按 key 读写，写死页面的时代结束）。
-// 生命模块的 settings 为空 —— 它们的内部参数全部内置，只留 debug 接口（DESIGN-modular.md §8）。
+// settings 的 key 对应 config 里的路径，前端按 key 动态读写。
+// life 模块的 settings 为空：内部参数全部内置，只留 debug 接口。
 
 export const MODULES = [
-  // ---------- bridge：人机交互桥梁 ----------
+  // bridge：人机交互桥梁
   {
     id: 'chat', name: '聊天', kind: 'bridge', core: true, defaultOn: true,
     description: '人机交互的主通道：收 Ta 发文字、图片、表情、语音',
@@ -61,12 +61,12 @@ export const MODULES = [
   },
   {
     id: 'sound', name: '提示音', kind: 'bridge', defaultOn: true,
-    description: '消息来去的提示音（不想要声音就关掉）',
+    description: '收发消息时的提示音，不想要就关掉',
     capabilities: ['消息提示音'],
     settings: [], // 提示音设置有专属 UI（试听按钮）
   },
 
-  // ---------- life：机（生命 + 记忆）----------
+  // life：机（生命 + 记忆）
   {
     id: 'chemistry', name: '内分泌', kind: 'life', defaultOn: true,
     description: '多巴胺 / 皮质醇 / 血清素三激素，只有 Ta 自己的经历能改变',
@@ -125,8 +125,8 @@ export const MODULES = [
   },
 ]
 
-// enabled 读法（收窄）：只有 TTS / STT / 生图 / 提示音四个需要开关（用户可能没能力配置或根本不想要），
-// 其余模块恒开——开关做多了只会引发 bug（用户原话）。core 恒开。
+// 开关读法（收窄）：只有 TTS / STT / 生图 / 提示音四个需要开关（用户可能没能力配置或根本不想要），
+// 其余模块恒开（开关过多只添 bug）。core 恒开。
 // m 可以是模块对象或模块 id 字符串（调用方方便）。
 export function moduleEnabled(cfg, m) {
   if (typeof m === 'string') m = MODULES.find((x) => x.id === m)

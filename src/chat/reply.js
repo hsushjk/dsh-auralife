@@ -1,11 +1,12 @@
-// ——回复解析：把模型输出拆成聊天消息项（AuraLife 自己的实现，2026-11 重写）——// 模型回复协议：<voice>…</voice> 语音、<sticker:标签> 表情、<poke/> 拍一拍、
+// 回复解析：把模型输出拆成聊天消息项。模型回复协议：<voice>…</voice> 语音、<sticker:标签> 表情、<poke/> 拍一拍、
 // <reply/> 引用对方刚发的那条、<reply:消息id> 引用指定消息（都挂到紧随其后的气泡上）、
 // ![](url) 图片、<file:文件名>…</file> 发文件、||| 分隔多条气泡。
 // 输出统一成 { kind: 'text'|'voice'|'sticker'|'image'|'file'|'poke', value, replyTo? }[]。
+import { stripEnvelope, stripNoticeBlocks } from './envelope.js'
 
 const SILENCE = '[沉默]'
 
-// ——Markdown 的粗浅去除：聊天里不该出现格式标记 ——
+// Markdown 粗浅去除：聊天里不该出现格式标记。
 const MD_PATTERNS = [
   [/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, '$1'],
   [/`([^`\n]+)`/g, '$1'],
@@ -28,36 +29,54 @@ export function stripMarkdown(text) {
   return out.replace(/\n{3,}/g, '\n\n').trim()
 }
 
-// ——宿主注入的 system-reminder 清理——
+// 宿主注入的 system-reminder 清理。
 // DSH 的时间上下文等插件会往对话里注入 <system-reminder>…</system-reminder>（不同版本闭合标签
 // 可能写成 </system-amber>）。模型偶尔会把这些宿主提示当正文照抄出来——那是给模型看的，不是聊天内容，
-// 发出去就是「把系统提示发进聊天」。解析前整段剥掉，残留的单独标签和标志行也一并清掉。
+// 发出去就是把系统提示发进聊天。解析前整段剥掉，残留的单独标签和标志行也一并清掉。
 const HOST_REMINDER_BLOCK = /<system-reminder>[\s\S]*?<\/system-(?:reminder|amber)>/gi
 const HOST_REMINDER_TAG = /<\/?system-(?:reminder|amber)[^>]*>/gi
-const HOST_REMINDER_TIME = /^.*Time sampled while preparing turn\b.*$/gim
+// DSH time-context 的读数固定三行，整块剥掉；单独漏了一两行也一起剥。
+const HOST_REMINDER_TIME = /^.*Time sampled while preparing turn\b.*$(?:\r?\n)?/gim
+const HOST_REMINDER_ZONE = /^.*Browser time zone for this request:.*$(?:\r?\n)?/gim
+const HOST_REMINDER_ELAPSED = /^.*Elapsed since the preceding (?:model-visible message|step context):.*$(?:\r?\n)?/gim
 const HOST_REMINDER_CONTENT = /^\s*Current content: \d+% \(\d+\/\d+\)\s*$/gim
-// 2026-11-28 修复：运行时还会往模型输出里塞 af 元信息标签（<af tokens=… time=…>mNNNNN，可能不带闭合），
-// 这类标签连同内容一起被原样发出去过（脏输出事故 11-27/11-28）。解析前整段剥除，残缺的 af 标签残片也清掉。
+const HOST_STATE_HEAD = /^【你此刻的身体状态[^\n]*】.*$(?:\r?\n)?/gim
+const HOST_STATE_LINE = /^(?:\[身体状态\]|\[昨夜\]).*$(?:\r?\n)?/gim
+// 旧版 time-context 可能出现在历史里且不带信封，从回复里漏出来时也剥掉。
+// 运行时还会往模型输出里塞 af 元信息标签（<af tokens=… time=…>mNNNNN，可能不带闭合），
+// 会连内容一起被原样发出去。解析前整段剥除，残缺的 af 标签残片也清掉。
 const AF_META_TAG = /<af\b[^>]*>[\s\S]*?(?:<\/af\/?>|$)/gi
 const AF_META_BROKEN = /<\/?af(?=[\s>]|$)[^<>]*$/gi
+// GLM/Qwen 系列偶尔把工具调用协议的标签残片吐进正文（如 hi~ 在呢</arg_value>）。
+// 只剥带尖括号的标签形态，不剥裸词——正常聊天里几乎不会写 <arg_value>，误伤极低。
+// 词汇表来自 DSH workbuddy 适配器的 PROTOCOL_VOCABULARY / BLOCK_TAGS / 标记前缀。
+const PROTOCOL_TAG = /<\/?(?:(?:｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*)?(?:tool_calls|tool_call|tool-calls|tool-call|toolcalls|calls|invoke|parameter|arg_key|arg_value|arguments|think)\b[^>]*>/gi
 
 export function stripHostReminders(text) {
   let out = String(text || '')
     .replace(HOST_REMINDER_BLOCK, '')
     .replace(HOST_REMINDER_TAG, '')
-    .replace(HOST_REMINDER_TIME, '')
-    .replace(HOST_REMINDER_CONTENT, '')
+  out = stripNoticeBlocks(out)
   for (let i = 0; i < 3 && AF_META_TAG.test(out); i++) out = out.replace(AF_META_TAG, '')
   out = out.replace(AF_META_BROKEN, '')
-  return out.replace(/\n{3,}/g, '\n\n')
+  out = out.replace(PROTOCOL_TAG, '')
+  // 时间上下文三行：如果整段都在，一次清掉；否则逐行清。
+  out = out
+    .replace(/^Time sampled while preparing turn\b[\s\S]*?Elapsed since the preceding (?:model-visible message|step context):[^\n]*$/gim, '')
+    .replace(HOST_REMINDER_TIME, '')
+    .replace(HOST_REMINDER_ZONE, '')
+    .replace(HOST_REMINDER_ELAPSED, '')
+    .replace(HOST_REMINDER_CONTENT, '')
+    .replace(HOST_STATE_HEAD, '')
+    .replace(HOST_STATE_LINE, '')
+  return stripEnvelope(out).replace(/\n{3,}/g, '\n\n')
 }
 
-// ——沉默判定：几种写法的「不接话」——
+// 沉默判定：识别几种「不接话」的写法。
 const SILENCE_FORMS = new Set([SILENCE, '［沉默］', '(沉默)', '（沉默）'])
-// 2026-11-28 修复：此前 isSilence 用全等匹配，只有「单独一个 [沉默]」才算沉默。
-// 模型把沉默重复输出（「[沉默][沉默]」）、或在后面追加解释（「[沉默]关于……」）、
-// 或用省略号（「……」「……」）表达不说话时，整段会被当正文发进聊天（脏输出事故 11-27/11-28）。
-// 现改为：整段剥掉所有沉默记号后若什么都不剩，就是沉默。
+// isSilence 不能只做全等匹配：模型会重复输出（「[沉默][沉默]」）、追加解释（「[沉默]关于……」）、
+// 或只用省略号表达不说话，这些整段会被当正文发进聊天。
+// 判定标准：整段剥掉所有沉默记号后若什么都不剩，就是沉默。
 const SILENCE_MARK_RE = /\[沉默\]|\[沉默\]|［沉默］|（沉默）|\(沉默\)|……+|⋯+|\.{3,}|。+/g
 
 export function isSilence(text) {
@@ -68,7 +87,7 @@ export function isSilence(text) {
   return stripped === ''
 }
 
-// ——气泡上限：文字气泡最多 5 条，多的并进最后一条 ——
+// 气泡上限：文字气泡最多 5 条，多的并进最后一条。
 const MAX_BUBBLES = 5
 
 function foldTextItems(items) {
@@ -76,8 +95,11 @@ function foldTextItems(items) {
   if (textItems.length <= MAX_BUBBLES) return items
   const firstKept = textItems.slice(0, MAX_BUBBLES - 1)
   const keep = new Set(firstKept)
-  const mergedValue = textItems.slice(MAX_BUBBLES - 1).map((item) => item.value).join('\n')
-  const merged = { kind: 'text', value: mergedValue }
+  const folded = textItems.slice(MAX_BUBBLES - 1)
+  const mergedValue = folded.map((item) => item.value).join('\n')
+  // 被合并项里只有第一条 <reply> 生效（parseReply 已去重），合并时保留它，别让引用静默丢失。
+  const replyTo = folded.map((item) => item.replyTo).find(Boolean)
+  const merged = { kind: 'text', value: mergedValue, ...(replyTo ? { replyTo } : {}) }
   const result = []
   let mergedPlaced = false
   for (const item of items) {
@@ -90,7 +112,7 @@ function foldTextItems(items) {
   return result
 }
 
-// ——回复内嵌标记扫描：一次正则找出下一个标记，按标记类型产出消息项 ——
+// 回复内嵌标记扫描：一次正则找出下一个标记，按标记类型产出消息项。
 const MARKER_RE = /<poke\s*\/?>|<reply(?::\s*([A-Za-z0-9_-]+))?\s*\/?>|<voice>([\s\S]*?)<\/voice>|<sticker:([^>]+?)>(?:\s*<\/sticker>)?|<file:([^>]+?)>([\s\S]*?)<\/file>|!\[[^\]]*\]\(\s*([^)\s]+)\s*\)/g
 
 // 纯文本段落（可能是好几行），拆成可独立发送的消息项，同时过滤「模型自我规划」碎语
@@ -136,7 +158,7 @@ function textToItems(value) {
   if (!cleaned || isSilence(cleaned)) return []
   const lines = splitLines(cleaned)
   return lines
-    // 2026-11-28 修复：行首的沉默占位剥掉（「[沉默]关于……」→「关于……」），剥完空了就丢行
+    // 行首的沉默占位剥掉（「[沉默]关于……」→「关于……」），剥完空了就丢行
     .map((line) => line.replace(/^(?:\[沉默\]|\[沉默\]|［沉默］|（沉默）|\(沉默\))\s*/i, '').trim())
     .filter((line) => line && !isSilence(line))
     .filter(lineWorthKeeping)
@@ -159,6 +181,8 @@ export function parseReply(text) {
   const handleBubble = (bubble) => {
     const segment = bubble.trim()
     if (!segment) return
+    // 纯分隔符残渣（连打 ||| 被切剩的竖线）不当正文发出去
+    if (/^[|｜\s]+$/.test(segment)) return
     let consumed = 0
     let match
     while ((match = MARKER_RE.exec(segment)) !== null) {
@@ -215,14 +239,13 @@ export function parseReply(text) {
     used = true
   }
 
-  // 2026-11-28 修复：兜底滤掉「只剩省略号/沉默记号」的文字气泡（如「……」「[沉默][沉默]」）。
-  // isSilence 已改为可识别这类组合，这里对切分后的每个 text 项再过一遍，防单行漏网。
+  // 兜底滤掉只剩省略号/沉默记号的文字气泡（如「……」「[沉默][沉默]」），防单行漏网。
   const kept = items.filter((item) => item.kind !== 'text' || !isSilence(item.value))
   if (!kept.length) return { silent: true, items: [] }
   return { silent: false, items: foldTextItems(kept) }
 }
 
-// ——拆分文字：有代码块或太长的不拆；列表味重的不拆 ——
+// 拆分文字：有代码块或太长的不拆；列表味重的不拆。
 function splitLines(text) {
   const t = String(text || '').trim()
   if (!t) return []
@@ -234,7 +257,7 @@ function splitLines(text) {
   return lines
 }
 
-// ——打字感延时：按字数估时长，带随机抖动 ——
+// 打字感延时：按字数估时长，带随机抖动。
 export function bubbleDelay(next = '', rand = Math.random) {
   if (typeof next === 'function') {
     rand = next
@@ -242,5 +265,6 @@ export function bubbleDelay(next = '', rand = Math.random) {
   }
   const length = String(next || '').length
   const estimated = 350 + length * 110 // 大约每秒 9 个字
-  return Math.round(Math.min(4500, Math.max(700, estimated)) * (0.8 + rand() * 0.5))
+  // 抖动要作用在钳制后的值上，再钳一次，否则长文会突破 4500 上限
+  return Math.round(Math.min(4500, Math.max(700, estimated * (0.8 + rand() * 0.5))))
 }

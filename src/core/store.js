@@ -1,4 +1,4 @@
-// —— 数据目录与 JSON 持久化（AuraLife 自己写的实现，2026-11 重写）——// 所有可写数据都放在 DSH 的插件数据目录下：
+// 数据目录与 JSON 持久化。所有可写数据都放在 DSH 的插件数据目录下：
 //   <DSH_HOME>/plugins-data/auralife/…（可用 AURALIFE_DATA_DIR 覆盖，测试用）
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, openSync, closeSync, existsSync, renameSync, copyFileSync, statSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -18,8 +18,8 @@ export function dataDir(...segments) {
   return join(pluginDataBase(), ...segments)
 }
 
-// 数字兜底：Number(x) ?? 默认值 挡不住 NaN（NaN 不是 nullish），
-// 缺字段/脏数据时会算出 NaN 并一路污染排序与持久化。统一用这个。
+// 数字兜底：Number() 对缺字段/脏数据得 NaN，且 NaN 不是 nullish（?? 挡不住），
+// 会一路污染排序与持久化；统一走本函数。
 export function numOr(value, fallback) {
   const n = Number(value)
   return Number.isFinite(n) ? n : fallback
@@ -31,8 +31,7 @@ export function ensureDir(target) {
 }
 
 // 读取 JSON。文件不存在 → fallback（值或工厂函数）。
-// 文件在但内容不是合法 JSON = 损坏：把原件挪成 <file>.corrupt-<时间戳> 留证，
-// 下次写盘会落一份新的——杜绝「读不到 → 用默认值 → 写回 → 连坏数据一起抹掉」。
+// 解析失败视为损坏：原件挪成 <file>.corrupt-<时间戳> 留证，避免坏数据被默认值写回覆盖。
 export function readJson(file, fallback) {
   const resolveFallback = () => (typeof fallback === 'function' ? fallback() : fallback)
   let parsed
@@ -48,7 +47,7 @@ export function readJson(file, fallback) {
       try {
         renameSync(file, snapshot)
       } catch {
-        try { copyFileSync(file, snapshot) } catch { /* 连备份都做不了，就算了 */ }
+        try { copyFileSync(file, snapshot) } catch { /* 备份失败则放弃 */ }
       }
       console.warn(`[auralife] readJson 发现损坏文件，已备份到 ${snapshot}`)
     }
@@ -70,19 +69,16 @@ export function writeJson(file, value) {
 
 export { existsSync }
 
-// —— 跨进程互斥锁——
-// DSH 会为每个会话进程各加载一份插件，同一批数据文件会被多个进程同时「读-改-写」。
-// 锁实现：locks/<name>.lock.json 的原子创建（openSync 的 'wx' 模式：文件已存在必失败，跨平台原子）。
-// 持有者把 {pid, at, token} 写进锁文件；崩溃没释放的锁超过 staleMs 会被下一位抢占。
-// 等锁用 await sleep 让出事件循环（同步自旋 Atomics.wait 会把整个 DSH 进程卡住几秒）。
-// fn 可以是同步函数也可以是 async 函数：返回值原样返回，抛错原样抛出，
-// 但无论走哪条路，心跳 interval 和锁文件都在 finally 里释放。
-// 名字带 Run 是有意的（E）：它返回 Promise，调用方忘了 await 就白拿锁，而且不报错。
+// 跨进程互斥锁：DSH 为每个会话进程各加载一份插件，同一批数据文件会被多个进程同时「读-改-写」。
+// 锁 = locks/<name>.lock.json 的原子创建（openSync 'wx'：文件已存在必失败，跨平台原子）。
+// 持有者把 {pid, at, token} 写进锁文件；崩溃未释放的锁超过 staleMs 会被下一位抢占。
+// 等锁用 await sleep 让出事件循环；同步自旋（Atomics.wait）会卡住整个 DSH 进程。
+// fn 同步/异步均可：返回值原样返回，抛错原样抛出；心跳与锁文件都在 finally 里释放。
+// 名字带 Run 是有意的：返回 Promise，调用方忘了 await 就拿不到锁保护且不报错。
 const lockFileFor = (name) => dataDir('locks', `${name}.lock.json`)
-// 等锁的让出：不能 unref——调用方正在 await 这把锁，把定时器 unref 掉会让事件循环在
-// 「只剩等锁」时直接空掉（Node 会报 unsettled top-level await / 进程提前退出）。
+// 等锁定时器不能 unref：调用方正在 await 这把锁，unref 会让事件循环在只剩等锁时空掉、进程提前退出。
 const lockSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, Math.max(0, ms)) })
-// 每个进程只需要在第一次取锁时清扫一次残留锁（见 sweepStaleLocks）。
+// 每个进程只在首次取锁时清扫一次残留锁（见 sweepStaleLocks）。
 let locksSwept = false
 
 // 抢一次锁：成功返回 fd；被别的进程持有返回 null（顺手清掉超过 staleMs 的僵尸锁）。
@@ -96,9 +92,8 @@ function tryAcquireFileLock(lockFile, staleMs) {
       const abandoned = !owner || Date.now() - (owner.at || 0) > staleMs
       if (abandoned) unlinkSync(lockFile)
     } catch {
-      // 解析失败有两种情况：①持有者刚 openSync 成功、内容还没写完（0 字节或半截 JSON）——
-      // 这是「活锁」，绝对不能删；②文件真的被写坏/残留。
-      // 区分方法：只有文件本身已经存在超过 staleMs（mtime 说明没人刷新心跳）才当僵尸删掉。
+      // 解析失败可能是持有者刚 openSync 完、内容还没写完（活跃锁，绝不能删）；
+      // 只有文件存在超过 staleMs（mtime 说明没人刷新心跳）才当僵尸删掉。
       try {
         const st = statSync(lockFile)
         if (Date.now() - st.mtimeMs > staleMs) unlinkSync(lockFile)
@@ -108,10 +103,9 @@ function tryAcquireFileLock(lockFile, staleMs) {
   }
 }
 
-// 启动清扫：进程被杀/崩溃时留下的锁文件不会自己消失，以前只在下一次抢同一把锁时
-// 才被 stale 逻辑顺带清掉；有些名字（比如只跑过一次的调试入口）可能永远没人再抢。
-// 这里扫一遍 locks/，只删「确定过期」的：owner.at（心跳）或文件 mtime 已经超过 staleMs。
-// 0 字节/半截 JSON 的活跃锁 mtime 是新的，不会被误删。
+// 启动清扫：崩溃残留的锁文件可能永远等不到下一次抢锁来清（如只跑过一次的调试入口），
+// 这里扫一遍 locks/，只删确定过期的：心跳（owner.at）或 mtime 超过 staleMs；
+// 活跃锁（0 字节/半截 JSON）mtime 是新的，不会被误删。
 export function sweepStaleLocks(staleMs = 15000, now = Date.now()) {
   const dir = dataDir('locks')
   let names = []
@@ -139,7 +133,7 @@ export async function lockAndRun(name, fn, opts = {}) {
   // 首次取锁时顺手扫一遍残留锁（每个进程一次即可，失败不影响正常抢锁）。
   if (!locksSwept) {
     locksSwept = true
-    try { sweepStaleLocks() } catch { /* 清理失败就退回「抢到时再清」的老路 */ }
+    try { sweepStaleLocks() } catch { /* 清理失败则退回抢锁时的 stale 清理 */ }
   }
   const lockFile = lockFileFor(name)
   const giveUpAt = Date.now() + timeoutMs
@@ -154,7 +148,6 @@ export async function lockAndRun(name, fn, opts = {}) {
     if (left <= 0) {
       throw new Error(`lockAndRun: 拿不到锁 ${name}（${Math.round(timeoutMs / 1000)} 秒超时，可能别的进程卡死）`)
     }
-    // 关键：异步等锁。以前是 Atomics.wait 同步自旋，一次锁冲突能冻住整个事件循环 8 秒。
     await lockSleep(Math.min(waitMs, left))
     waitMs = Math.min(250, Math.round(waitMs * 1.8))
   }
@@ -163,11 +156,10 @@ export async function lockAndRun(name, fn, opts = {}) {
   } finally {
     closeSync(fd)
   }
-  // 心跳：长任务（几秒钟以上的 LLM 调用）里定期刷新 at，防止被别的进程当死锁抢走。
-  // 关键：心跳写回前必须先校验锁文件里的 token 还是自己的——如果锁已经被 stale 逻辑抢走、
-  // 换了新持有者，旧进程的心跳绝不能把 token 踩回自己（否则新持有者释放时校验不通过、
-  // 锁文件留下来，而旧进程 finally 又会把别人的锁删掉）。
-  // release 同样校验持有者，且「已经丢锁」时什么都不做。
+  // 心跳：长任务（数秒以上的 LLM 调用）定期刷新 at，防止锁被别的进程当死锁抢走。
+  // 心跳写回前必须校验 token 仍是自己的：锁被抢占换主后，旧进程的心跳不得写回旧 token，
+  // 否则新持有者释放时校验失败、锁文件残留，旧进程 finally 还会误删别人的锁。
+  // release 同样校验持有者，已丢锁时什么都不做。
   let heart = null
   let lost = false
   if (staleMs > 2000) {
@@ -176,16 +168,16 @@ export async function lockAndRun(name, fn, opts = {}) {
         const owner = JSON.parse(readFileSync(lockFile, 'utf8'))
         if (!owner || owner.token !== token) {
           lost = true
-          try { clearInterval(heart) } catch { /* 无所谓 */ }
+          try { clearInterval(heart) } catch { /* 忽略 */ }
           return
         }
         writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token }), 'utf8')
       } catch {
         lost = true
-        try { clearInterval(heart) } catch { /* 无所谓 */ }
+        try { clearInterval(heart) } catch { /* 忽略 */ }
       }
     }, Math.max(500, Math.floor(staleMs / 3)))
-    try { heart.unref?.() } catch { /* 无所谓 */ }
+    try { heart.unref?.() } catch { /* 忽略 */ }
   }
   try {
     return await fn()

@@ -11,7 +11,7 @@ export function register(router, ctx) {
 
   router.add('POST', 'api/voice/edge', async (req, res) => {
     const me = requireOwner(req, res); if (!me) return
-    if (state.installing) return json(res, { ok: false, reason: '正在装，稍等一下' })
+    if (state.installing) return json(res, { ok: false, reason: '正在安装，请稍候' })
     state.installing = true
     try {
       const r = await installEdge(log)

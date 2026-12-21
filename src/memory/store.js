@@ -1,13 +1,11 @@
 // memory/store.js — 记忆 v2 的落盘层。
 //
-// 原则（DESIGN-life.md §5.1）：
-//   - 原文永不复制、记录永不改写、索引可重建。
-//   - facts / episodes / edges 按「月」分片 append-only 写 JSONL；
-//     每条一行，写坏一行不影响其余行，且文件可被人类直接读懂。
-//   - 事实版本链：更新/纠错 = 追加新行 + `supersedes` 指向旧 id，
-//     旧行永不改。查「当前事实」= 排除被任何 `supersedes` 指向的行。
+// 原则：原文永不复制、记录永不改写、索引可重建。
+// facts / episodes / edges 按月分片 append-only 写 JSONL，每条一行，写坏一行不影响其余行。
+// 事实更新/纠错 = 追加新行 + supersedes 指向旧 id，旧行永不改；
+// 当前事实 = 排除被任何 supersedes 指向的行。
 //
-// 体量（DESIGN §5.2）：episode 200-400B/条、fact ~300B/条，一年 <5MB，
+// 体量：episode 200-400B/条、fact ~300B/条，一年 <5MB；
 // 启动时全量载入内存，append 只碰当月分片。
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -47,8 +45,7 @@ export function createMemStore({ log = console } = {}) {
   }
 
   // 缓存戳：facts/episodes/edges 分片文件的「名字+大小+mtime」。
-  // 别的进程往盘里追加时戳会变，本进程读到新数据（#20：以前只有本进程 append 才失效，
-  // 读路径永远拿旧缓存，别的进程刚记的事实看不见，命中计数还会被旧行覆盖回去）。
+  // 跨进程往盘里追加时戳会变，本进程据此读到新数据——缓存失效不能只依赖本进程 append。
   function stampOf(kind) {
     const dir = dirOf(kind)
     let names = []
@@ -60,9 +57,7 @@ export function createMemStore({ log = console } = {}) {
     return out
   }
 
-  // 命中计数单独存一个 JSON：以前 bumpHit 每次都把整条事实 append 一遍，facts 分片里
-  // 同一个 id 会堆出好几行（只多了 hits/hitDays/lastHit 字段）。现在计数走这里，
-  // 分片只留事实本身；读的时候再合并回最新一行。
+  // 命中计数单独存 fact-hits.json：分片只留事实本身，读的时候再合并回各条事实。
   const hitsFile = () => join(root(), 'fact-hits.json')
   const loadHits = () => {
     const h = readJson(hitsFile(), () => ({}))
@@ -75,9 +70,8 @@ export function createMemStore({ log = console } = {}) {
   function all() {
     const stamp = `${stampOf('facts')}#${stampOf('episodes')}#${stampOf('edges')}#${hitsStamp()}`
     if (cache && cache.stamp === stamp) return cache
-    // 事实按 id 取「最后一行」：supersede/forget/markSpoken 等会把同一 id 的更新状态追加成新行
-    // （命中计数已迁到 fact-hits.json，不再追加），后面的行是更新的状态；内容字段从不就地改写，
-    // 所以 last-wins 安全。
+    // 事实按 id 取最后一行（last-wins）：更新都以追加新行落盘，内容从不就地改写，
+    // 最后一行就是最新状态。
     const factsById = new Map()
     for (const f of loadLines(dirOf('facts'))) factsById.set(f.id, f)
     const hits = loadHits()
@@ -120,9 +114,9 @@ export function createMemStore({ log = console } = {}) {
       archived: Boolean(f.archived),
       tags: Array.isArray(f.tags) ? f.tags.slice(0, 8) : [],
       chatId: String(f.chatId || ''),
-      // 事实类型：状态型（bug 在不在/版本多少）和偏好型（爱吃白米饭）不该用同一种存储语义——
-      // 状态型会被现实事件推翻、必须能复审；偏好型更稳定、按硬档处理。
-      // kind 优先用抽取模型给的（#2），没给才走正则兜底；kindSrc 留痕，方便以后纠正。
+      // 事实类型：状态型（bug 在不在/版本多少）会被现实事件推翻、必须能复审；
+      // 偏好型更稳定、按硬档处理。kind 优先用抽取模型给的，没给才走正则兜底；
+      // kindSrc 留痕便于以后纠正。
       kind: f.kind || inferKind(f.text, f.src),
       kindSrc: f.kindSrc || (f.kind ? 'llm' : 'heuristic'),
       ...(f.hits != null ? { hits: Number(f.hits) || 0, hitDays: Number(f.hitDays) || 0, lastHit: f.lastHit || 0 } : {}),
@@ -174,13 +168,11 @@ export function createMemStore({ log = console } = {}) {
     return facts().filter((f) => f.subj === String(subj) && isCurrent(f, dead)).sort((a, b) => a.t0 - b.t0)
   }
 
-  // 命中仅更新 hits/lastSeen，不动 t0（修 memory.js:160 的 bug）
-  // 多进程下 find→append 的读-改-写进锁（审计：无锁 RMW）。
-  // 计数不再追加事实行：写 mem/fact-hits.json，读时由 all() 合并（见文件头注释）。
+  // 命中计数只更新 hits/hitDays/lastHit，不动 t0。
+  // 多进程下 find→append 的读-改-写必须进锁；计数写 fact-hits.json，读时由 all() 合并。
   function bumpHit(id, now = Date.now()) {
     return lockAndRun('mem-facts', () => {
-      // 锁内读之前先丢掉进程缓存：all() 的 cache 只有本进程 append 时才失效，
-      // 别的进程刚写的新事实/新计数会被旧缓存整份覆盖回去（#14）。
+      // 锁内先丢进程缓存再读，确保拿到别的进程刚写入的事实与计数。
       invalidate()
       const f = findFact(id)
       if (!f) return false
@@ -201,7 +193,7 @@ export function createMemStore({ log = console } = {}) {
   }
 
   // 遗忘：append 一行 invalidAt 墓碑（旧行不改，last-wins 后 isCurrent 判失效）。
-  // 只在重放（replay.js）发生；硬档（archived）永不遗忘。
+  // 由重放遗忘与认知审计调用；硬档走 replay 的烙印曲线，磨得更慢但也会磨灭。
   function forget(id, now = Date.now()) {
     return lockAndRun('mem-facts', () => {
       invalidate()
@@ -228,8 +220,7 @@ export function createMemStore({ log = console } = {}) {
     }, { staleMs: 10000, timeoutMs: 5000 })
   }
 
-  // 把某条事实挂到一个 episode 上（证据链：这条记忆来自哪段经历）。
-  // append 一行带新 ev 的同一 id（last-wins），旧行不改；幂等（去重）。
+  // 把事实挂到 episode 上（证据链：这条记忆来自哪段经历）；幂等去重。
   function linkEvidence(factId, episodeId) {
     return lockAndRun('mem-facts', () => {
       invalidate()
@@ -242,8 +233,8 @@ export function createMemStore({ log = console } = {}) {
     }, { staleMs: 10000, timeoutMs: 5000 })
   }
 
-  // 纠正事实类型（#2）：抽取时模型给了明确 kind、旧记忆却是正则兜底猜出来的，
-  // 就在同一 id 上追加一行修正记录（last-wins，审计留痕）。
+  // 纠正事实类型：抽取时模型给了明确 kind、旧记忆却是正则兜底猜出来的，
+  // 在同一 id 上追加一行修正记录（last-wins 留痕）。
   function setFactKind(id, kind) {
     return lockAndRun('mem-facts', () => {
       invalidate()
@@ -290,15 +281,15 @@ export function createMemStore({ log = console } = {}) {
       people: Array.isArray(e.people) ? e.people : [],
       moodIn: e.moodIn ?? null,
       moodOut: e.moodOut ?? null,
-      raw: e.raw || null, // { segId, from, to } 只存原文区间指针
+      raw: e.raw || null, // 只存原文区间指针（{ fromId, toId }），不复制原文
       summary: String(e.summary || ''),
       tags: Array.isArray(e.tags) ? e.tags.slice(0, 8) : [],
       salience: Math.max(0, Math.min(1, numOr(e.salience, 0.5))),
-      d: e.d ?? null, // 区分度，Slice 4 填
-      S: e.S ?? null, // 记忆强度，Slice 4 用
+      d: e.d ?? null, // 区分度（预留）
+      S: e.S ?? null, // 记忆强度（预留）
       recallCount: Number(e.recallCount) || 0,
       lastRecall: e.lastRecall || 0,
-      // 梦（#24）：梦不是事实，只落 episode；kind/title/mood/materials 让以后能召回「我梦见过这件事」。
+      // 梦：不是事实，只落 episode；kind/title/mood/materials 支撑以后召回「我梦见过这件事」。
       kind: String(e.kind || 'event').slice(0, 20),
       title: String(e.title || '').slice(0, 40),
       mood: String(e.mood || '').slice(0, 20),
@@ -310,13 +301,13 @@ export function createMemStore({ log = console } = {}) {
 
   function episodes() { return all().episodes }
 
-  // ---- 联想边（Slice 4 建，这里先提供写入口）----
+  // ---- 联想边（replay.js 建，这里提供写入口）----
   function addEdge(e) {
     const edge = {
       id: e.id || newId(),
       a: String(e.a || ''),
       b: String(e.b || ''),
-      kind: e.kind || 'assoc', // evidence | assoc
+      kind: e.kind || 'assoc', // evidence | assoc | dreamed
       w: Math.max(0, numOr(e.w, 1)),
       why: String(e.why || ''),
       at: e.at ?? Date.now(),
@@ -340,10 +331,10 @@ export function createMemStore({ log = console } = {}) {
     }
   }
 
-  // 按 chatId 清理一个会话的全部记忆（删客人时用）：重写分片、丢掉该会话的事实/事件
-  // 以及连着这些事实的联想边。返回各 kind 删掉的条数。
-  // A1：整份重写月度分片必须和 append/patch 共用 mem-facts 锁；
-  // 写盘失败直接抛给调用方（别再 try{}catch{} 静默），否则删客人时记忆静默残留。
+  // 按 chatId 清理一个会话的全部记忆（删客人时用）：重写分片，丢掉该会话的事实/事件
+  // 及连着这些事实的联想边，返回各 kind 删掉的条数。
+  // 整份重写分片必须和 append 共用 mem-facts 锁；写盘失败直接抛给调用方，
+  // 静默吞掉会让删除看起来成功而记忆残留。
   function purgeChat(chatId) {
     const id = String(chatId || '')
     if (!id) return Promise.resolve({ facts: 0, episodes: 0, edges: 0 })
@@ -390,9 +381,8 @@ export function createMemStore({ log = console } = {}) {
     }, { staleMs: 10000, timeoutMs: 15000 })
   }
 
-  // 整份覆盖写：先写同目录临时文件并 fsync，再 rename 原子替换。
-  // 以前直接 writeFileSync(原文件)，写一半断电/被杀会把整月分片截断——facts 只有最后一行
-  // 可能是半截 JSON（还能救），但截断是整份；临时文件+改名保证要么是旧文件、要么是新文件。
+  // 整份覆盖写：先写同目录临时文件并 fsync，再 rename 原子替换，
+  // 断电/被杀不会把整月分片截成半份，结果要么是旧文件、要么是新文件。
   // 残留的 .staging-* 不是 .jsonl 后缀，加载时会被忽略。
   function writeTextAtomic(file, text) {
     const staging = `${file}.staging-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
@@ -411,10 +401,10 @@ export function createMemStore({ log = console } = {}) {
     }
   }
 
-  // 一次性整理 facts 分片：同一个 id 只保留最后一行（旧的命中追加行、坏行清掉）。
-  // 只在启动时跑一次，且只在真发现重复/坏行时才重写；重写走 writeTextAtomic（临时文件+改名），
-  // addFact 的 append 不参与这把锁，理论上和别的进程同毫秒追加可能丢一行——启动时撞上的
-  // 概率极低，用紧凑的文件换掉历史堆积更划算。返回 {files,removed}。
+  // 一次性整理 facts 分片：同一 id 只保留最后一行，清掉重复行与坏行。
+  // 只在启动时跑一次，且只在真发现重复/坏行时才重写（走 writeTextAtomic）。
+  // addFact 的 append 不进这把锁，理论上与别的进程同毫秒追加可能丢一行，
+  // 概率极低，用紧凑文件换掉堆积更划算。返回 {files,removed}。
   function compactFacts() {
     return lockAndRun('mem-facts', () => {
       invalidate()
@@ -448,6 +438,133 @@ export function createMemStore({ log = console } = {}) {
     }, { staleMs: 10000, timeoutMs: 15000 })
   }
 
+  // ---- 冷箱（mem/cold/）：退场的记忆收进箱子——不在眼前，但没撕掉，翻箱可查 ----
+  // 像人的两条规律：
+  //   事件与梦会自己退场：梦两周、日常旧事三个月、大事一年；被想起过就从最后一次想起重新算；
+  //   已成为事实证据的经历不退场（它已经长成「我知道的事」）。
+  //   事实只在心退出后进箱：被取代的旧版本立刻进箱（改口即替换），遗忘墓碑先留
+  //   两个月的模糊痕迹（话到嘴边想不起来的那种），过了宽限期才整条进箱。
+  // 冷箱按月分片存原行原文（mem/cold/facts-YYYY-MM.jsonl），想找回把行拼回分片即可；
+  // 先写冷箱、再重写分片：中间断电最坏两处都在（last-wins 照常），不会丢。
+  const EP_DREAM_KEEP_DAYS = 14
+  const EP_EVENT_KEEP_DAYS = 90
+  const EP_SALIENT_KEEP_DAYS = 365
+  const EP_SALIENT = 0.8
+  const FACT_TOMB_GRACE_DAYS = 60
+
+  function sweepCold({ now = Date.now() } = {}) {
+    return lockAndRun('mem-facts', () => {
+      invalidate()
+      const out = { facts: 0, episodes: 0, edges: 0, bytes: 0 }
+      const dayMs = 86400_000
+      // 分片 → [{ p, s, rec }]：文件序即追加序；坏行 rec=null，留原地给加载层/compactFacts 处理
+      const readRows = (kind) => {
+        const dir = dirOf(kind)
+        let names = []
+        try { names = readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort() } catch { /* 目录还没建 */ }
+        const rows = []
+        for (const name of names) {
+          const p = join(dir, name)
+          let txt = ''
+          try { txt = readFileSync(p, 'utf8') } catch { continue }
+          for (const raw of txt.split('\n')) {
+            const s = raw.trim()
+            if (!s) continue
+            let rec = null
+            try { rec = JSON.parse(s) } catch { }
+            rows.push({ p, s, rec })
+          }
+        }
+        return rows
+      }
+      // 剔除 dropFn 命中的行并原子重写受影响分片，返回被移出的原行
+      const rewriteShards = (rows, dropFn) => {
+        const keepByShard = new Map()
+        const origByShard = new Map()
+        const moved = []
+        for (const r of rows) {
+          origByShard.set(r.p, (origByShard.get(r.p) || 0) + 1)
+          if (dropFn(r)) { moved.push(r.s); continue }
+          if (!keepByShard.has(r.p)) keepByShard.set(r.p, [])
+          keepByShard.get(r.p).push(r.s)
+        }
+        for (const [p, orig] of origByShard) {
+          const keep = keepByShard.get(p) || []
+          if (keep.length !== orig) writeTextAtomic(p, keep.length ? keep.join('\n') + '\n' : '')
+        }
+        return moved
+      }
+      const coldWrite = (kind, lines) => {
+        if (!lines.length) return
+        ensureDir(join(root(), 'cold'))
+        const text = lines.join('\n') + '\n'
+        appendFileSync(join(root(), 'cold', `${kind}-${monthKey(now)}.jsonl`), text, 'utf8')
+        out.bytes += text.length
+      }
+
+      // 1) facts：被取代的旧 id 立即进箱；遗忘墓碑过宽限期整条进箱；当前事实一行不动。
+      const frows = readRows('facts')
+      const lastById = new Map()
+      for (const r of frows) if (r.rec?.id != null) lastById.set(String(r.rec.id), r.rec)
+      const superseded = new Set()
+      for (const r of frows) if (r.rec?.supersedes) superseded.add(String(r.rec.supersedes))
+      const movedIds = new Set()
+      for (const [id, last] of lastById) {
+        if (superseded.has(id) || (last.invalidAt && now - last.invalidAt > FACT_TOMB_GRACE_DAYS * dayMs)) movedIds.add(id)
+      }
+      if (movedIds.size) {
+        coldWrite('facts', rewriteShards(frows, (r) => r.rec?.id != null && movedIds.has(String(r.rec.id))))
+        out.facts = movedIds.size
+        const hits = loadHits()
+        let touched = false
+        for (const id of movedIds) if (hits[id]) { delete hits[id]; touched = true }
+        if (touched) writeJson(hitsFile(), hits)
+      }
+
+      // 2) episodes：过保留期退场；当前事实的证据、最近被想起过的例外。
+      const erows = readRows('episodes')
+      if (erows.length) {
+        const referenced = new Set()
+        for (const f of currentFacts()) for (const eid of f.ev || []) referenced.add(String(eid))
+        const keepDays = (e) =>
+          e.kind === 'dream' ? EP_DREAM_KEEP_DAYS
+            : numOr(e.salience, 0.5) >= EP_SALIENT ? EP_SALIENT_KEEP_DAYS
+              : EP_EVENT_KEEP_DAYS
+        let faded = 0
+        const moved = rewriteShards(erows, (r) => {
+          const e = r.rec
+          if (!e?.id || referenced.has(String(e.id))) return false
+          // 退场计时锚在「最后一次被想起」：常回忆的事不老
+          const anchor = Math.max(numOr(e.t1, numOr(e.t0, 0)), numOr(e.lastRecall, 0))
+          if (!anchor || now - anchor <= keepDays(e) * dayMs) return false
+          faded++
+          return true
+        })
+        coldWrite('episodes', moved)
+        out.episodes = faded
+      }
+
+      // 3) edges：联想只连还记得的事——端点已退场的边顺手清掉（不进箱，索引可重建）。
+      const alive = new Set()
+      for (const [id] of lastById) if (!movedIds.has(id)) alive.add(id)
+      for (const r of readRows('episodes')) if (r.rec?.id != null) alive.add(String(r.rec.id))
+      const xrows = readRows('edges')
+      if (xrows.length) {
+        let pruned = 0
+        rewriteShards(xrows, (r) => {
+          const e = r.rec
+          const dead = !e || !alive.has(String(e.a)) || !alive.has(String(e.b))
+          if (dead) pruned++
+          return dead
+        })
+        out.edges = pruned
+      }
+
+      invalidate()
+      return out
+    }, { staleMs: 10000, timeoutMs: 15000 })
+  }
+
   // 破坏性清空（仅 debug 用，见 web/routes/debug.js）：删掉该 kind 的全部 jsonl。
   function clear(kind) {
     const dir = dirOf(kind)
@@ -463,12 +580,42 @@ export function createMemStore({ log = console } = {}) {
     return n
   }
 
+  // 冷箱盘点：mem/cold/ 各分片的行数与字节数（衰减可视化用），没有冷箱就报零
+  function coldStats() {
+    const dir = join(root(), 'cold')
+    let names = []
+    try { names = readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort() } catch { /* 还没有冷箱 */ }
+    const shards = []
+    let rows = 0
+    let bytes = 0
+    for (const name of names) {
+      let txt = ''
+      try { txt = readFileSync(join(dir, name), 'utf8') } catch { continue }
+      const n = txt.split('\n').filter((l) => l.trim()).length
+      const size = Buffer.byteLength(txt)
+      rows += n
+      bytes += size
+      shards.push({ file: name, rows: n, bytes: size })
+    }
+    return { shards, rows, bytes }
+  }
+
+  // 保留期常量随数据一起暴露：衰减可视化和冷箱清理必须看同一份规则，不许各记各的
+  const coldPolicy = () => ({
+    dreamDays: EP_DREAM_KEEP_DAYS,
+    eventDays: EP_EVENT_KEEP_DAYS,
+    salientDays: EP_SALIENT_KEEP_DAYS,
+    salient: EP_SALIENT,
+    tombGraceDays: FACT_TOMB_GRACE_DAYS,
+  })
+
   return {
     addFact, addEpisode, addEdge,
     facts, episodes, edges,
     currentFacts, findFact, headOf, factsBySubj,
     bumpHit, supersede, forget, linkEvidence,
     markSpoken, markAudited, setFactKind,
-    stats, newId, monthKey, clear, purgeChat, compactFacts,
+    stats, newId, monthKey, clear, purgeChat, compactFacts, sweepCold,
+    coldStats, coldPolicy,
   }
 }

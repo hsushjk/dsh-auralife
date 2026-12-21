@@ -1,4 +1,4 @@
-// —— WAV 读写与转采样（AuraLife 自己的实现，2026-11 重写）——// 约定：只支持未压缩 PCM16。parseWav 拆出头部信息 + 样本数据；
+// WAV 读写与转采样。约定：只支持未压缩 PCM16。parseWav 拆出头部信息 + 样本数据；
 // toMono16k 把任意采样率/声道的 PCM16 折叠成 16kHz 单声道（给 ASR 与语音条统一口径）。
 export function parseWav(buf) {
   const bad = () => new Error('不是 WAV')
@@ -28,6 +28,8 @@ export function parseWav(buf) {
   }
   if (!fmt || !samples) throw new Error('WAV 缺 fmt 或 data')
   if (fmt.format !== 1 || fmt.bits !== 16) throw new Error('只支持 PCM16')
+  if (!(fmt.rate > 0)) throw new Error('WAV 采样率无效：' + fmt.rate)
+  if (!(fmt.channels > 0)) throw new Error('WAV 声道数无效：' + fmt.channels)
   return { ...fmt, data: samples }
 }
 

@@ -9,26 +9,25 @@ import { inRange } from '../core/time.js'
 import { askModel } from '../core/llm.js'
 import { OWNER_ID } from '../chat/access.js'
 
-// 自驱参数内置（DESIGN-modular.md §3）：节奏/上限归 Ta 自己，用户不可调。
+// 自驱参数内置：节奏/上限归 Ta 自己，用户不可调。
 const DRIVE_BUILTIN = {
   idleMinutes: 20,      // 闲置至少这么久才考虑（评估本身会判断想不想说）
   minGapMinutes: 60,    // 两次开口最小间隔
   assessGapMinutes: 15, // 两次「冲动评估」最小间隔（不开口也限流，防每分钟烧一次模型）
   assessLeaseMinutes: 10, // 评估租约：锁内认领后去锁外调模型，超时未落结果才允许别的进程接手
   urgeThreshold: 55,    // AI 评估的「冲动」超过它才开口
-  // 「忽然想起」不再是一个固定 0.03 的补丁（#48）：它随「多久没人说话」累积，
-  // 记忆里真有旧事时由那件旧事当由头。
+  // 「忽然想起」的概率随「多久没人说话」累积，记忆里真有旧事时由那件旧事当由头。
   suddenBaseChance: 0.02,     // 刚满最小间隔时的基础概率
   suddenIdleBonusPerHour: 0.02, // 每多安静一小时，概率往上走一点
   suddenMaxChance: 0.18,      // 封顶，避免沉默久了变成刷屏
   suddenMinGapMinutes: 180,
-  catchupGapMinutes: 5, // 已读不回：看到但没回的消息，过一会儿自己补一句（#19）
-  maintenanceGapHours: 6, // 内部自驱整理：自己给自己找点事惦记（#23）
-  evolveGapHours: 24,   // 自我调整最短间隔：一天最多自己复盘改一次（#51）
+  catchupGapMinutes: 5, // 已读不回：看到但没回的消息，过一会儿自己补一句
+  maintenanceGapHours: 6, // 内部自驱整理：自己给自己找点事惦记
+  evolveGapHours: 24,   // 自我调整最短间隔：一天最多自己复盘改一次
   evolveMinIdleMinutes: 90, // 主人正聊着的时候不做自我复盘
 }
 
-// 昼夜节律（#48/#5）：同样「安静了 20 分钟」，深夜、清晨、白天、傍晚该稠该稀不一样。
+// 昼夜节律：同样「安静了 20 分钟」，深夜、清晨、白天、傍晚该稠该稀不一样。
 // 只调「多久才考虑/最小间隔/冲动阈值」，不改变「由她自己评估想不想说」这个机制。
 const RHYTHM = {
   night: { idle: 1.8, gap: 1.6, urge: 1.15 }, // 00-06 深夜：更沉得住，不轻易半夜找人
@@ -45,7 +44,7 @@ function rhythmFactors(now = Date.now()) {
   return { slot: 'eve', ...RHYTHM.eve }
 }
 
-// 把内置参数按当前时段换算成「这一刻的有效参数」。常量只是基准，节律才是机制（#5）。
+// 把内置参数按当前时段换算成「这一刻的有效参数」。常量只是基准，节律才是机制。
 export function tunedDrive(c, now = Date.now()) {
   const r = rhythmFactors(now)
   return {
@@ -67,7 +66,7 @@ const MAINTENANCE_IDEAS = [
   '把房间（器官/工具）收拾一下',
 ]
 
-// 作息 HH:MM 的校验与小窗口计算（#51 自我调整用）。
+// 作息 HH:MM 的校验与小窗口计算（自我调整用）。
 const CLOCK_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/
 function validClock(v) { return CLOCK_RE.test(String(v || '').trim()) }
 function normalizeClock(v) {
@@ -86,7 +85,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
   // sleep/self 在 host 里创建顺序靠后：用 getter 传（函数）延迟取，避免循环依赖。
   const sleepOf = () => (typeof sleep === 'function' ? sleep() : sleep)
   const selfOf = () => (typeof self === 'function' ? self() : self)
-  // alarm 在 host 里也是 getter（创建顺序靠后），这里统一解包（#6）。
+  // alarm 在 host 里也是 getter（创建顺序靠后），这里统一解包。
   const alarmOf = () => (typeof alarm === 'function' ? alarm() : alarm)
   const file = () => dataDir('drive.json')
   const load = () => readJson(file(), () => ({ day: '', count: 0, last: 0, lastWish: '', lastTopic: '', lastAssess: null, lastSpokeAt: 0, coldMarked: false, lastEvolveAt: 0, lastEvolve: null }))
@@ -119,7 +118,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
       : '你眼下没有特别挂念的事，就顺着自己的性子走。'
     const s = load()
     const topicLine = (topic || s.lastTopic) ? `你刚刚心里想找${owner}聊的是：「${topic || s.lastTopic}」。顺着这个由头开口。` : ''
-    // 记忆联动：一条「忽然想起」的旧事（#17/#20）——不是每轮硬塞，是偶尔真想起来。
+    // 记忆联动：偶尔真想起一条旧事，不是每轮硬塞。
     let memLine = ''
     try {
       const sp = memory?.spontaneous?.(now, { chatId: OWNER_ID })
@@ -139,7 +138,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
         '一两句就够，别写成长篇道歉。',
       ].join('\n')
     }
-    // 噩梦吓醒后的那一次主动开口（梦境系统设计 §6 路 A）：只有这一句，不追、不解释成梦。
+    // 噩梦吓醒后的那一次主动开口：只有这一句，不追、不解释成梦。
     if (reason === 'nightmare') {
       const dreamLine = topic ? `梦里的画面大概是：${topic}。` : ''
       return [
@@ -202,7 +201,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
   }
 
   async function fire(reason = 'pressure', topic = '') {
-    // 睡着时不主动开口（#18）：睡眠是硬状态；只有「噩梦吓醒」的那一次例外（梦境系统设计 §6 路 A）。
+    // 睡着时不主动开口：睡眠是硬状态；只有「噩梦吓醒」的那一次例外。
     const ph = sleepOf()?.phase?.(Date.now())
     if (ph === 'sleeping' || (ph === 'dream_wake' && reason !== 'nightmare')) {
       log.info('睡着了，这次先不开口')
@@ -213,11 +212,10 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     const now = Date.now()
     const w = wishes.top(now)
     const prompt = buildPrompt(reason, topic)
-    // #2（先记账后做事）：以前先把「说过了」和「执念吃掉了」写进盘，再 push；
-    // push 抛错（会话死、锁超时）人就什么都没收到，这边却当成已经开口。现在先发，发成功才记账。
+    // 先发出再记账：push 抛错（会话死、锁超时）时人什么都没收到，不能把开口名额和执念白白吃掉。
     log.info(`自驱（${reason}）${w ? '，挂念：' + w.text : ''}${topic ? '，由头：' + topic : ''}`)
     try {
-      await hub.pushToSession({ chatId: OWNER_ID, userId: OWNER_ID, nickname: owner }, [{ type: 'text', text: prompt }], '')
+      await hub.pushToSession({ chatId: OWNER_ID, userId: OWNER_ID, nickname: owner }, [{ type: 'text', text: prompt }], '', { notice: true })
     } catch (error) {
       log.warn(`主动开口没发出去（本次不记账）：${error?.message || error}`)
       return false
@@ -230,8 +228,8 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
       if (w) st.lastWish = w.id
       return st
     })
-    // #1：只有「因为挂念而主动开口」才算真去做过了；补消息、噩梦、忽然想起都不该吃掉执念。
-    // （#33 的抵张力逻辑保留：张力归零/放太久自然结束。）
+    // 只有「因为挂念而主动开口」才算真去做过；补消息、噩梦、忽然想起都不该吃掉执念。
+    // 张力抵消在 wishes.fulfill：张力归零/放太久自然结束。
     if (reason === 'urge' && w) await wishes.fulfill(w.id, now)
     // 发出去之后再广播「她为什么找你」（发失败就别惊动客户端）。
     try {
@@ -251,13 +249,8 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     const cfg = getConfig()
     const owner = cfg.ownerName || '主人'
     const now = Date.now()
-    await update((st) => {
-      st.last = now
-      st.lastSpokeAt = now // 闹钟开口同样算「主动搭话」
-      st.coldMarked = false
-    })
     const reason = alarm?.reason || '你之前设的提醒'
-    // 闹钟是硬提醒：睡着也得把她拽起来（否则醒来还挂着 sleeping，主人下一句会被当第一声吞掉）(#4)。
+    // 闹钟是硬提醒：睡着也得把她拽起来（否则醒来还挂着 sleeping，主人下一句会被当第一声吞掉）。
     const alarmPhase = sleepOf()?.phase?.(now)
     if (alarmPhase === 'sleeping') {
       try { await sleepOf()?.wake?.(now, 'alarm') } catch (error) { log.warn('闹钟唤醒失败：' + (error?.message || error)) }
@@ -271,45 +264,50 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     try {
       emit?.('nudge', { chatId: OWNER_ID, at: now, reason: 'alarm', alarm: { id: alarm?.id, reason } })
     } catch {}
-    await hub.pushToSession({ chatId: OWNER_ID, userId: OWNER_ID, nickname: owner }, [{ type: 'text', text: prompt }], '')
+    await hub.pushToSession({ chatId: OWNER_ID, userId: OWNER_ID, nickname: owner }, [{ type: 'text', text: prompt }], '', { notice: true })
+    // 发出去之后才记「主动开口过」：push 抛错时状态没写，重试能正确重新计时「被冷落」。
+    await update((st) => {
+      st.last = now
+      st.lastSpokeAt = now // 闹钟开口同样算「主动搭话」
+      st.coldMarked = false
+    })
     return true
   }
 
   async function tick() {
     const cfg = getConfig()
-    // #5：按当前时段取有效参数（深夜更沉、傍晚更想说话），常量只是基准。
+    // 按当前时段取有效参数（深夜更沉、傍晚更想说话），常量只是基准。
     const c = tunedDrive(DRIVE_BUILTIN, Date.now())
     if (!cfg.enabled || !cfg.drive?.enabled) return
     if (!cfg.setupDone) return
     if (isMuted?.(OWNER_ID)) return
-    // 睡眠是硬状态（#18）：睡着就是睡着，不管钟点对不对、不管 AI 想不想说话。
-    // 以前 inQuiet 只是 LLM 的参考值，她睡着也能主动开口。
+    // 睡眠是硬状态：睡着就是睡着，不管钟点对不对、不管 AI 想不想说话。
     const phase = sleepOf()?.phase?.(Date.now())
     if (phase === 'sleeping' || phase === 'dream_wake') return
     const lastInter = life.load().life.lastInteractionAt
     if (!lastInter) return
     if (Date.now() - lastInter < c.idleMinutes * 60_000) return
     const now = new Date()
-    // 作息静默期硬跳：睡觉就是睡觉，不评估也不开口（闹钟例外走 fireAlarm 独立链路）。
-    // 之前让 LLM 自己判「醒没醒」，深夜急事例外条款被滥用，6 次开口全发在主人睡觉时。
+    // 作息静默期硬跳：不评估也不开口（闹钟例外走 fireAlarm 独立链路）。
+    // 交给 LLM 自判「醒没醒」时，深夜急事例外条款会被滥用。
     if (inQuiet(now)) return
 
-    // 内部自驱整理（#23）：不是等临时想起来才动，隔几小时自己给自己添点惦记。
+    // 内部自驱整理：不是等临时想起来才动，隔几小时自己给自己添点惦记。
     await maybeSeedMaintenance(Date.now())
-    // 自我调整（#51）：隔一天左右，没人找她时自己复盘一下，可能微调作息或添一条挂念。
+    // 自我调整：隔一天左右，没人找她时自己复盘一下，可能微调作息或添一条挂念。
     try { await maybeEvolve(Date.now()) } catch (error) { log.warn('自我调整失败：' + (error?.message || error)) }
-    // 心愿都自然结束后补种新的日常挂念（#33）。
+    // 心愿都自然结束后补种新的日常挂念。
     try { await wishes.ensureOpen?.(Date.now()) } catch (error) { log.warn('心愿池补种失败：' + (error?.message || error)) }
 
-    // 已读不回补偿（#19/#47）：之前看到但没回的消息，过几分钟补一句。
-    // 注意必须 await：takePendingReply 现在要读写盘/拿跨进程锁，漏 await 会把整条补偿链静默吞掉。
+    // 已读不回补偿：看到但没回的消息，过几分钟补一句。
+    // 必须 await：takePendingReply 要读写盘/拿跨进程锁，漏 await 会把整条补偿链静默吞掉。
     try {
       const pending = await hub?.takePendingReply?.(Date.now(), c.catchupGapMinutes * 60_000)
       if (pending) {
-        // #3：只有真补上了才清盘。fire 因为睡着/配置/发送失败返回 false 时留着，下次心跳再试（1 小时上限内）。
+        // 只有真补上了才清盘。fire 因睡着/配置/发送失败返回 false 时留着，下次心跳再试。
         const sent = await fire('catchup', String(pending.text || '').slice(0, 60))
         if (sent) {
-          // 补完彻底清掉这条，避免过期后又被当成「刚才那条」补一次（#47）。
+          // 补完彻底清掉这条，避免过期后又被当成「刚才那条」补一次。
           try { hub?.clearPendingReply?.() } catch {}
         } else {
           log.info('补回没发成（可能又睡着了/配置关着），留着下次再补')
@@ -320,9 +318,8 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
       log.warn('补回未回消息失败：' + (error?.message || error))
     }
 
-    // 评估要调 LLM，可能几十秒，不能像以前那样把整段塞进文件锁：
-    // 另一个进程的心跳拿不到锁会在 8s 超时后打「让位」告警；评估卡住还会连锁重试。
-    // 改成三段式：锁内认领评估权(lease) → 锁外评估 → 锁内落结果并决定开口。
+    // 评估要调 LLM，可能几十秒，不能把整段塞进文件锁（另一进程拿不到锁会超时告警，评估卡住还会连锁重试）。
+    // 三段式：锁内认领评估权(lease) → 锁外评估 → 锁内落结果并决定开口。
     let claim
     try {
       claim = await update((st) => {
@@ -349,7 +346,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
       a = await assessUrge()
     } catch (error) {
       log.warn(`冲动评估失败：${error?.message || error}`)
-      // 关键：失败也记一次评估时间。否则节流形同虚设，60s 心跳每次都重试（429 会越滚越大）。
+      // 失败也要记一次评估时间：否则节流形同虚设，60s 心跳每次都重试（429 会越滚越大）。
       try {
         await update((st) => {
           st.assessStartedAt = 0
@@ -368,21 +365,19 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
         st.lastAssess = a
         const below = !a.awake || a.urge < c.urgeThreshold
         if (below) {
-          // 冲动没够线时，偶尔给一点「没来由的念头」（#20/#48）：不是想她想得不行，
-          // 就是忽然想起件小事。现在它随沉默时长累积，记忆里真有旧事时以旧事为由头。
+          // 冲动没够线时，偶尔给一点「没来由的念头」：随沉默时长累积，记忆里真有旧事时以旧事为由头。
           const canSudden = a.awake && Date.now() - (st.lastSuddenAt || 0) > c.suddenMinGapMinutes * 60_000
           if (canSudden) {
             const idleH = Math.max(0, (Date.now() - (life.load().life.lastInteractionAt || Date.now())) / 3600_000)
             let sp = null
             try { sp = memory?.spontaneous?.(Date.now(), { chatId: OWNER_ID }) } catch {}
             const chance = Math.min(c.suddenMaxChance, c.suddenBaseChance + idleH * c.suddenIdleBonusPerHour)
-            // #14：运算符短路修掉——记忆里有旧事也该掷骰子，否则 sudden 概率白写；
-            // 旧事只决定「由头」，不决定「开不开口」。
+            // 记忆里有旧事也必须掷骰子：旧事只决定「由头」，不决定「开不开口」。
             if ((sp?.text || idleH >= 1) && Math.random() < chance) {
               st.lastSuddenAt = Date.now()
               st.count++
               st.lastTopic = sp?.text || a.topic
-              // #14b：spontaneous 不再提前 markSpoken；真正发出去之后再标记，别提前耗掉 12 小时冷却。
+              // spontaneous 不在这里提前 markSpoken：真正发出去之后再标记，别提前耗掉冷却。
               return { go: 'sudden', topic: st.lastTopic, mark: sp && typeof sp.mark === 'function' ? sp.mark : null }
             }
           }
@@ -403,15 +398,14 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     } catch (error) {
       log.warn(`自驱失败：${error?.message || error}`)
     }
-    // #14b：真发出去了才算「想起了这件事」，否则不消耗冷却。
+    // 真发出去了才算「想起了这件事」，否则不消耗冷却。
     if (spoke && typeof fireIt.mark === 'function') {
       try { await fireIt.mark() } catch (error) { log.warn('记忆想起标记写失败：' + (error?.message || error)) }
     }
   }
 
-  // 自我调整（#51）：以前作息/器官/闹钟/self 全靠「临时想起来才动」，没人推她改自己。
-  // 现在隔一天左右，主人没找她的时候她会自己复盘：只允许很小的白名单动作——
-  // 微调一次作息静默期，或给自己添一条挂念；改不动就 none，不硬改。
+  // 自我调整：隔一天左右，主人没找她时自己复盘一次。只允许很小的白名单动作——
+  // 微调作息静默期、添一条挂念、长一条自我认知、给自己设个提醒；改不动就 none，不硬改。
   async function maybeEvolve(now = Date.now()) {
     const c = DRIVE_BUILTIN
     const cfg = getConfig()
@@ -488,7 +482,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
           return { action: 'wish', wish: w.text, why }
         }
       }
-      // #51/#6：把自己往外推——不只调作息，也可以往 self 里长一点、给自己设个以后要做的事。
+      // 不只调作息：也可以往 self 里长一点、给自己设个以后要做的事。
       if (action === 'self' && j.self && ['traits', 'values', 'boundaries'].includes(String(j.self.field))) {
         const field = String(j.self.field)
         const label = String(j.self.label || '').trim().slice(0, 20)
@@ -520,8 +514,7 @@ export function createDrive({ getConfig, hub, log, life, wishes, memory, chemist
     return { action: 'none', why }
   }
 
-  // 内部自驱整理（#23）：隔 maintenanceGapHours 自己给自己添一条挂念，
-  // 让演化不再只靠「临时想起来才动」——作息/器官/闹钟/self 都是这么长出来的。
+  // 内部自驱整理：隔 maintenanceGapHours 自己给自己添一条挂念，让演化不只靠临时想起来。
   async function maybeSeedMaintenance(now = Date.now()) {
     const c = DRIVE_BUILTIN
     let go = false

@@ -1,4 +1,4 @@
-// life/self.js — 人格自我演化（DESIGN-life.md §6）。
+// life/self.js — 人格自我演化。
 //
 // 两层人格：
 //   1. personas/<id>.md = 出厂人设，AI 只读（用户可改）——「她是谁」的物理常数；
@@ -64,8 +64,7 @@ export function createSelf({ life, dsh, getConfig, log = console }) {
   // 合并进 state.self：同 label 只叠 conf / 合并 ev，不重复；每类最多 MAX_PER_FIELD 条。
   async function merge(extracted, { now = Date.now() } = {}) {
     if (!extracted) return null
-    // #13：以前先 life.load() 算完再整块写回——两个进程同时反省会互相覆盖，version 还会倒退。
-    // 现在整个「读-算-写」都在 life.update 的锁内完成。
+    // 整个「读-算-写」必须在 life.update 的锁内完成：锁外算完整块写回会互相覆盖，version 还会倒退。
     return life.update((s) => {
       const cur = s.self || { version: 0, updatedAt: 0, traits: [], values: [], boundaries: [] }
       const next = { ...cur }
@@ -96,9 +95,8 @@ export function createSelf({ life, dsh, getConfig, log = console }) {
     })
   }
 
-  // #6/#13：自我演化不只发生在「记忆重放」里——聊得深/情绪重的那几轮，
-  // 也可以从对话原文里想一想「我是什么样的人」。仍然只叠加/提高可信度，不覆盖出厂人设。
-  // 返回 { merged, extracted }；节流与触发由调用方（host）负责。
+  // 自我演化不只发生在记忆重放里：聊得深/情绪重的几轮也可以从对话原文里反思。
+  // 仍然只叠加/提高可信度，不覆盖出厂人设。返回 { merged, extracted }；节流与触发由调用方负责。
   async function consider({ recent = [], chemistry = null, now = Date.now() } = {}) {
     const turns = (Array.isArray(recent) ? recent : [])
       .filter((m) => m && m.text && !String(m.text).startsWith('【系统'))

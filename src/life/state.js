@@ -1,6 +1,5 @@
 // life/state.js — 一条命：state.json 的单例读写 + 张力/压力推导。
-// Slice 0 只落地「状态容器 + 派生」，不接线：companion.js / selfdrive.js 仍读各自旧文件，
-// 迁移与接入在 Slice 1（wishes+drive）之后进行。因此本模块绝不 touch mood.json / selfdrive.md。
+// 只读写 state.json，不碰 mood.json / selfdrive.md。
 
 import { dataDir, readJson, writeJson, lockAndRun } from '../core/store.js'
 
@@ -19,15 +18,14 @@ export function defaultState(now = Date.now()) {
     model: null,
     // 她自己设的闹钟（到点主动来找你）。见 tools.js web_set_alarm。
     alarms: [],
-    // 人格（需求 5）：出厂种子只读，她自己 100% 接管可覆盖。空字段 = 用出厂种子。
+    // 人格：出厂种子只读，她自己 100% 接管可覆盖。空字段 = 用出厂种子。
     identity: { name: '', ownerName: '', body: '' },
     // 她自己的作息（睡眠静默期）：默认 02:00-07:00，Ta 可以根据作息自己改（tools.js web_set_rhythm）。
     rhythm: { quietFrom: '02:00', quietTo: '07:00' },
-    // 睡眠是硬状态（#18）：awake | sleeping | drowsy（被叫醒后「暂时醒着」）| dream_wake。
-    // 以前 inQuiet 只是参考值，睡没睡完全由 AI 自己发挥，于是「睡着也能开口」。
+    // 睡眠是硬状态：awake | sleeping | drowsy（被叫醒后暂时醒着）| dream_wake。
     sleep: { state: 'awake', since: now, sleepStart: 0, wakeUntil: 0, attempts: 0, lastAttemptAt: 0, lastDreamAt: 0, dreamed: { one: false, two: false }, dreamClaims: {}, dreamSlot: '', dreamAt: 0, lastKind: '', lastActivityAt: 0, dreamCore: null },
-    // 梦（#24）：每个睡眠周期最多一次；在睡眠 1/3、2/3 两个窗口里随机挑一个做（窗内再随机抖动），
-    // 第一次窗口没做成会顺延到第二次窗口；产出写进记忆/联想，噩梦会把她吓醒。
+    // 梦：每个睡眠周期最多一次；在睡眠 1/3、2/3 两个窗口里随机挑一个做（窗内再随机抖动），
+    // 第一个窗口没做成会顺延到第二个；产出写进记忆/联想，噩梦会把她吓醒。
     dream: { lastAt: 0, lastKind: '', count: 0, title: '', mood: '', episodeId: '' },
   }
 }
@@ -125,9 +123,8 @@ export function createLife({ getConfig, log }) {
   const load = () => normalizeState(readJson(file(), null))
   const save = (s) => writeJson(file(), s)
 
-  // 跨进程「读-改-写」：DSH 每个进程都跑一份插件（多进程各自 tick），直接 load→改→save 会互相覆盖。
-  // update() 在文件锁里重新读盘、应用改动、写回——所有改 state 的入口都走它（审计发现的最高风险点）。
-  // update() 在文件锁里重新读盘、应用改动、写回；fn 允许 async（内部要 await 别的异步操作时用）。
+  // 跨进程「读-改-写」：多进程各自 tick，直接 load→改→save 会互相覆盖。
+  // update() 在文件锁里重新读盘、应用改动、写回；所有改 state 的入口都走它。fn 允许 async。
   async function update(fn) {
     return lockAndRun('state', async () => {
       const s = load()
@@ -146,8 +143,7 @@ export function createLife({ getConfig, log }) {
     })
   }
 
-  // 压力 = 闲置时长(12/小时,约3.5h达到可开口线) + 最高 open 执念张力。
-  // 心情已删情绪归三激素管，压力里不再有「心情偏离」成分。
+  // 压力 = 闲置时长（12/小时，约 3.5h 到可开口线） + 最高 open 执念张力；情绪归三激素管，不含心情成分。
   function pressureParts(now = Date.now()) {
     const s = load()
     const idleH = s.life.lastInteractionAt ? (now - s.life.lastInteractionAt) / 3600_000 : 0
@@ -217,13 +213,13 @@ export function createLife({ getConfig, log }) {
     })
   }
 
-  // ——人格（identity）：AI 100% 接管，想怎么覆盖就怎么覆盖 ——
+  // ——人格（identity）：完全由她自己管理 ——
   function setIdentity(patch) {
     return update((s) => {
       const id = s.identity || { name: '', ownerName: '', body: '', updatedAt: 0 }
       if (typeof patch.name === 'string') id.name = patch.name.slice(0, 20)
       if (typeof patch.ownerName === 'string') id.ownerName = patch.ownerName.slice(0, 20)
-      // #18：body 是进系统提示的，必须限长——写嗨了一次占掉一大截上下文，而且永久留存。
+      // body 进系统提示，必须限长：占用上下文且永久留存。
       if (typeof patch.body === 'string') id.body = patch.body.slice(0, 1200)
       id.updatedAt = Date.now() // Ta 上次改人格的时间（面板要显示）
       s.identity = id

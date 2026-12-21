@@ -1,29 +1,28 @@
 // memory/v2.js — 记忆 v2 的门面（facade）。
 //
-// 把 store / recall / encode / replay / receipt 组装成一个对
-// host.js、tools.js、web 面板（routes/memory.js、routes/settings.js）兼容的 memory 对象。
-//
-// 它替换 features/memory.js 的 createMemoryStore：主链路（contextFor / tick / consolidate）
-// 走 v2，旧面板/tools 用的 add / update / remove / recall / list / stats / profiles / insights / styles
+// 把 store / recall / encode / replay / receipt 组装成对 host.js、tools.js、
+// web 面板（routes/memory.js、routes/settings.js）兼容的 memory 对象。
+// 替换 features/memory.js 的 createMemoryStore：主链路（contextFor / tick / consolidate）走 v2，
+// 旧面板/tools 的 add / update / remove / recall / list / stats / profiles / insights / styles
 // 提供同签名兼容垫片（profiles/insights/styles 落到 mem/archive.json）。
 import { readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir, numOr, readJson, writeJson, lockAndRun } from '../core/store.js'
 import { createMemStore } from './store.js'
-import { createRecall } from './recall.js'
+import { createRecall, recallability } from './recall.js'
 import { createReceipt } from './receipt.js'
 import { createEncode } from './encode.js'
-import { createReplay } from './replay.js'
+import { createReplay, FORGET_RECALLABILITY, BRAND_TAU_DAYS, BRAND_FORGET_RECALLABILITY } from './replay.js'
 import { migrateLegacy } from './migrate.js'
 import { isDup, isHardFact, normalizeText } from './similar.js'
 import { OWNER_ID } from '../chat/access.js'
 
 const SRC_MAP = { tool: 'manual', panel: 'manual', manual: 'manual', import: 'manual', auto: 'inferred', event: 'self_did', diary: 'self_did' }
 
-// 记忆运行参数内置（DESIGN-modular.md §3）：召回条数 / 整理节奏归 Ta 自己，用户不可调。
-// consolidate 不再绑 04:00——改成距上次 ≥30 分钟增量整理（白天也长事件）；
-// replay（联想建边/遗忘/自我提炼）每天一次，也不再绑凌晨（主人从不通宵，事件和联想从来没长出来过）。
-// #21：不再是「整批记忆塞提示」——每轮只捞最相关的 4 条，外加偶尔一次「忽然想起」。
+// 记忆运行参数内置：召回条数/整理节奏归角色自己，用户不可调。
+// consolidate 为增量整理，距上次 ≥30 分钟触发；replay（联想建边/遗忘/自我提炼）每天一次，
+// 过 03:00 即可跑——不绑凌晨时刻，主人作息不熬夜，凌晨触发等于从不触发。
+// 每轮只注入最相关的少数记忆，外加偶尔一次「忽然想起」。
 const MEMORY_BUILTIN = { recallCount: 4, dailyConsolidate: true, consolidateGapMinutes: 30, replayAfterHour: 3 }
 
 export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self, chemistry }) {
@@ -52,7 +51,7 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     } catch { return [] }
   }
 
-  const moodValue = () => null // 心情已删情绪锚点暂无数据源，等事件有数据后再议
+  const moodValue = () => null // 情绪锚点暂无数据源，返回 null 占位
 
   const chemValue = (key) => {
     try {
@@ -61,7 +60,7 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     } catch { return null }
   }
 
-  // ---- 主链路 1：contextFor（替换旧 contextFor）----
+  // ---- 主链路 1：contextFor ----
   function contextFor(chat, sessionId) {
     const cfg = getConfig().memory || {}
     if (!cfg.enabled) return ''
@@ -73,8 +72,8 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     const mv = moodValue()
     const cv = chemValue('cortisol')
     const dv = chemValue('dopamine')
-    // 应激（移植自 digital-life-core 的 stressAttentionDirective）：皮质醇高（神经紧绷）时
-    // 收窄注意力到要紧的事，并加「记忆没丢」补丁，防止她把「情绪差」当成「失忆」去假装忘记。
+    // 应激指令：皮质醇高（神经紧绷）时收窄注意力到要紧的事；
+    // 「记忆没丢」补丁防止把情绪差当成失忆去假装忘记。
     if (cv != null && cv >= 70) {
       parts.push('[应激] 你现在神经紧绷，注意力收窄到要紧的事：承诺、底线、雷点这类记忆最重要，日常琐事暂时顾不上。（你的记忆一条都没丢，被直接问到时照实回答，别把情绪差当成失忆。）')
     } else if (dv != null && dv >= 70) {
@@ -98,14 +97,14 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
       if (r.lines.length) {
         parts.push('（你记得这些事，方括号里是「什么时候/什么可信度」，聊到相关的就自然用上，别把老事当新事说，也别说「根据记忆」；拿不准的用「我记得大概/我猜」，别把猜的当成对方说过的：' + r.lines.join('；') + '）')
       }
-      // 确定性情绪微调（P3）：只有「捞起了快被忘掉的事」才算小愉悦（+1）——
-      // 每轮都能命中的熟悉记忆不给奖，否则正常聊天多巴胺会稳定通胀。
+      // 只有捞起快被忘掉的事才算小愉悦（多巴胺 +1）；每轮都能命中的熟悉记忆不给奖，
+      // 否则正常聊天会让多巴胺稳定通胀。
       if ((r.stats.cold || 0) > 0) {
         chemistry?.event?.({ dopamine: 1 }, '想起了快忘掉的事')
       }
     }
-    // #21：偶尔（45 分钟内最多一次）在对话里「忽然想起」一件旧事——不是每轮都硬塞，
-    // 也不只在主动开口那条链路（drive）里才有想起的记忆。
+    // 偶尔（45 分钟内最多一次）在对话里「忽然想起」一件旧事，不做每轮整批注入；
+    // drive 的主动开口链路另行调用 spontaneous 取素材。
     if (chat?.chatId === OWNER_ID && !chat?.system) {
       try {
         const runs = loadRuns()
@@ -114,7 +113,7 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
           const sp = recallModule.spontaneous(now, { chatId: OWNER_ID })
           if (sp?.line) {
             parts.push('（' + sp.line + '。这件旧事别特意提，想到就顺口带一句，想不起来就放着。）')
-            // #14b：这次真的注入了这一轮上下文，才算「想起来过」，再进 12 小时冷却。
+            // 这次真的注入了这一轮上下文，才算「想起来过」，再进 12 小时冷却。
             if (typeof sp.mark === 'function') sp.mark().catch(() => {})
             runs.lastSpontaneousAt = now
             saveRuns(runs)
@@ -126,8 +125,8 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
   }
 
   // ---- 主链路 2：consolidate（编码新消息 → episode + fact）----
-  // LLM 不进锁（#46）：旧实现把 encodeSegment 放在 memory-tick 锁里，模型一挂
-  // 整个记忆整理就永久卡死。现在拆三段：锁内认领 → 锁外调模型 → 锁内推进水位。
+  // LLM 调用不进锁，拆三段：锁内认领 → 锁外调模型 → 锁内推进水位，
+  // 模型挂死不会卡住整条整理链。
   let busy = false
   const CLAIM_TTL_MS = 10 * 60_000
   const CONSOLIDATE_LOCK = { staleMs: 15000, timeoutMs: 10000 }
@@ -159,8 +158,7 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
           } catch { continue }
           if (!msgs.length) continue
           const since = Number(wm[chatId]) || 0
-          // 语音消息的正文只有「[语音 · 2秒]」占位符，真正说的是 m.heard（转录）；
-          // 以前这里只搬 text，编码侧永远读不到转录，事件摘要会写成「只收到语音，没有可转写内容」。
+          // 语音消息的正文只是「[语音 · 2秒]」占位符，实际内容在 m.heard（转录），一并纳入编码。
           const fresh = msgs.filter((m) => (m.t || 0) > since && (m.text || m.heard) && !String(m.text || '').startsWith('【系统'))
           if (!fresh.length) continue
           claims[chatId] = { at: Date.now(), upto: Math.max(since, ...fresh.map((m) => m.t)) }
@@ -214,8 +212,8 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
       }
     }
 
-    // #2（结构性）：历史里正则猜出来的 kind 定期交给模型批量纠正，别让「猜」一直留着。
-    // 每 24 小时最多一轮，最多 20 条（模型调用在 memory-tick 锁外）。
+    // 正则猜出来的 kind 定期交给模型批量纠正，别让「猜」一直留着。
+    // 每 24 小时最多一轮、最多 20 条；模型调用在 memory-tick 锁外。
     try {
       const runs = loadRuns()
       if (Date.now() - (Number(runs.lastKindFixAt) || 0) > 24 * 3600_000) {
@@ -249,15 +247,14 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
   }
 
   // ---- 主链路 3：tick（调度：consolidate 增量 + replay 每天一次）----
-  // 旧版只绑 04:00 到点 + 凌晨 isDawn 才重放——主人从不通宵，事件/联想永远为 0。
-  // 新版：consolidate 距上次 ≥30 分钟才考虑（防高频烧 LLM，增量靠水位线）；
-  // replay（联想建边/遗忘/自我提炼）每天第一次过了 03:00 就跑（不管通不通宵）。
-  // 跨进程互斥在 consolidate()/replay.run() 各自的入口锁里（本函数只做节流判断）。
+  // consolidate 距上次 ≥30 分钟才触发（防高频烧 LLM，增量靠水位线）；
+  // replay（联想建边/遗忘/自我提炼）每天 03:00 后第一次 tick 触发。
+  // 跨进程互斥在 consolidate()/replay.run() 各自的入口锁里，本函数只做节流判断。
   async function tick() {
     const cfg = getConfig().memory || {}
     const cutoff = dayKey(new Date(Date.now() - 14 * 86400_000))
     if (!cfg.enabled || !MEMORY_BUILTIN.dailyConsolidate) {
-      // 安全网：即使记忆关着，也清掉 14 天前的旧 chatlog（旧行为，防堆积）
+      // 安全网：记忆关闭时也清掉 14 天前的旧 chatlog，防堆积
       for (const day of hub?.chatLogDays?.() || []) if (day < cutoff) hub.deleteChatLog(day)
       return { ok: true, skipped: true }
     }
@@ -272,8 +269,8 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     if (now.getHours() >= MEMORY_BUILTIN.replayAfterHour && runs.lastReplay?.day !== today) {
       try {
         const replayReport = await replay.run({ now: Date.now() })
-        // #7：replay 跑几十秒，期间别的进程可能已经改了 runs.json（consolidate 记录、claim、lastKindFixAt）。
-        // 用旧快照整份 save 会把这些全盖掉——锁内重新读，只合并 lastReplay 一个字段。
+        // replay 期间别的进程可能已更新 runs.json（consolidate 记录、claim、lastKindFixAt），
+        // 用旧快照整份保存会盖掉它们：锁内重读，只合并 lastReplay 一个字段。
         await lockAndRun('memory-tick', () => {
           const fresh = loadRuns()
           fresh.lastReplay = { day: today, at: Date.now(), edges: replayReport.edgesAdded, forgotten: replayReport.forgotten }
@@ -308,14 +305,14 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     const src = SRC_MAP[source] || 'inferred'
     const c = clamp(conf)
     const subj = String(about || '')
-    // 判重范围跟 chatId 对齐（#18）：客人的话不能并进主人的事实；chatId 为空 = 全局共享。
+    // 判重范围跟 chatId 对齐：客人的话不能并进主人的事实；chatId 为空 = 全局共享。
     const scope = String(chatId || '')
     const dup = store.currentFacts().find((f) => {
       const fc = String(f.chatId || '')
       return (fc === scope || fc === '' || scope === '') && isDup({ text: t, subj }, f)
     })
     if (dup) {
-      // 新说法更具体 → supersede 合并，别只 bumpHit 把细节丢掉（复查 #9）。
+      // 新说法明显更具体时走 supersede 合并，不能只 bumpHit 把细节丢掉。
       const oldText = String(dup.text || '')
       if (t.length > oldText.length + 4 && normalizeText(t) !== normalizeText(oldText)) {
         store.supersede(dup.id, { text: t, subj: subj || dup.subj, aboutName: String(aboutName || dup.aboutName || ''), src, conf: c, chatId: dup.chatId || String(chatId || ''), tags: (tags || []).slice(0, 5), archived: isHardFact({ text: t, src, conf: c }) })
@@ -353,9 +350,9 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
     return recallModule.recall(String(query || ''), { about, mood: mood ?? null, recent: recent || [], now: Date.now(), limit, chatId: String(chatId || '') })
   }
 
-  // 落一条梦（#24 梦的落库）：梦不是事实，只写 episode（kind='dream'），
-  // 再把素材 id ↔ 梦 id 连成 kind='dreamed' 的联想边——以后 recall 到那条旧事时，
-  // assocExpand 会带出「我梦见过这件事」，这是梦进入人格的唯一通道。
+  // 落一条梦：梦不是事实，只写 episode（kind='dream'），再把素材 id 与梦 id 连成
+  // kind='dreamed' 的联想边——recall 命中相关旧事时 assocExpand 会带出「我梦见过这件事」，
+  // 这是梦进入人格的唯一通道。
   function recordDream({ title = '', mood = 'weird', text = '', about = '', materials = [], stage = '', at = Date.now() } = {}) {
     const body = String(text || '').trim().slice(0, 600)
     if (!body) return { ok: false }
@@ -393,17 +390,61 @@ export function createMemoryV2({ dsh, getConfig, hub, log = console, life, self,
   function stats() { return store.stats() }
   function lastConsolidate() { return loadRuns().lastConsolidate || null }
 
+  // 衰减可视化：复用遗忘/冷箱同一套公式（recall.js 的强度曲线、replay.js 的阈值、
+  // store.js 的保留期），保证「面板上看到的，就是每晚整理时真会发生的事」。
+  function decay(now = Date.now()) {
+    const dayMs = 86400_000
+    const dead = new Set()
+    const allFacts = store.facts()
+    for (const f of allFacts) if (f.supersedes) dead.add(String(f.supersedes))
+    const cur = allFacts.filter((f) => !f.invalidAt && !dead.has(String(f.id)))
+    const factsOut = cur.map((f) => {
+      const last = Math.max(f.t0 || 0, f.lastHit || 0)
+      const days = Math.max(0, (now - last) / dayMs)
+      // 硬档走烙印曲线（replay.js 同款 exp(-days/365)），普通事实走强度曲线
+      const r = f.archived ? Math.exp(-days / BRAND_TAU_DAYS) : recallability(f, now)
+      // 反解 tau 得到「照这样淡下去还剩几天」；刚记下/刚想起（r≈1）没有可说的倒计时
+      const floor = f.archived ? BRAND_FORGET_RECALLABILITY : FORGET_RECALLABILITY
+      const fadeDays = days > 0.5 && r > floor
+        ? Math.round((days / -Math.log(r)) * Math.log(r / floor))
+        : null
+      const pendingForget = r <= floor // 已在遗忘线下：还没被整理，但下次凌晨重放就会被墓碑化
+      return {
+        id: f.id, text: f.text, archived: !!f.archived, conf: f.conf,
+        t0: f.t0, lastHit: f.lastHit || 0, hitDays: f.hitDays || 0,
+        r: Number(r.toFixed(4)), fadeDays, pendingForget,
+      }
+    }).sort((a, b) => a.r - b.r) // 最先要淡的排前面
+
+    const referenced = new Set()
+    for (const f of cur) for (const eid of f.ev || []) referenced.add(String(eid))
+    const pol = store.coldPolicy()
+    const epsOut = store.episodes().map((e) => {
+      const keepDays = e.kind === 'dream' ? pol.dreamDays : (numOr(e.salience, 0.5) >= pol.salient ? pol.salientDays : pol.eventDays)
+      const anchor = Math.max(numOr(e.t1, numOr(e.t0, 0)), numOr(e.lastRecall, 0))
+      const elapsedDays = anchor ? (now - anchor) / dayMs : 0
+      const anchored = referenced.has(String(e.id))
+      return {
+        id: e.id, summary: e.summary, kind: e.kind || 'event', t0: e.t0,
+        keepDays, elapsedDays: Math.max(0, Math.round(elapsedDays)),
+        leftDays: anchored ? null : Math.max(0, Math.ceil(keepDays - elapsedDays)),
+        anchored,
+      }
+    }).sort((a, b) => (a.leftDays ?? 1e9) - (b.leftDays ?? 1e9))
+
+    return { now, facts: factsOut, episodes: epsOut, cold: store.coldStats(), policy: pol }
+  }
+
   return {
     contextFor, tick, consolidate, extractDiary,
-    remember, revise, forget, recall, facts, episodes, edges, stats, lastConsolidate,
-    // 梦落库（#24）：episode + dreamed 边，不写 facts。
+    remember, revise, forget, recall, facts, episodes, edges, stats, decay, lastConsolidate,
+    // 梦落库：episode + dreamed 边，不写 facts。
     recordDream,
-    // 忽然想起（#17）：给 drive 的主动开口/梦提供素材，而不是每轮把记忆整批塞提示。
-    // opts = { chatId }：单聊里不想起别的会话的事。
+    // 忽然想起：给 drive 的主动开口/梦提供素材。opts = { chatId }：单聊里不想起别的会话的事。
     spontaneous: (now = Date.now(), opts = {}) => recallModule.spontaneous(now, opts),
     // 内部（host.js 装配用 / 面板自证用）
     store, recallModule, encode, replay, receipt,
-    // 启动时的一次性整理：命中计数迁到单独文件后，把 facts 分片里同 id 的重复行清掉。
+    // 启动时的一次性整理：把 facts 分片里同 id 的重复行清掉（命中计数单独存 fact-hits.json）。
     compactFacts: () => store.compactFacts(),
     migrate: () => migrateLegacy({ store, log }),
   }

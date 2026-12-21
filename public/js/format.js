@@ -13,7 +13,7 @@ export function fmtDay(t) {
   return (same ? '今天 ' : (d.getMonth() + 1) + '月' + d.getDate() + '日 ') + fmtClock(t)
 }
 
-// 聊天里的日期分隔条：同一天只归成一组，返回「今天 / 昨天 / M月d日 / yyyy年M月d日」
+// 聊天日期分隔条：dayKey 做同日分组，显示文案由 dayLabel 生成。
 export function dayKey(t) {
   const d = new Date(t || Date.now())
   return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate()

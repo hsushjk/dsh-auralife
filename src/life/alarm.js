@@ -2,7 +2,7 @@
 // 移植自 InquisiMind/digital-life 的 domain/lifecycle/alarms.py（timers 表 + fire_due_alarms）。
 // auralife 版存 state.json.alarms（append + 标记 fired，不真删，可审计），
 // 到期由 drive 的 60s 心跳扫描后 fire（主动搭话），而不是独立的调度线程。
-// 多进程（审计）：所有「读-改-写」走 life.update（文件锁内串行），防止双进程重复响。
+// 多进程：所有「读-改-写」走 life.update（文件锁内串行），防止双进程重复响。
 
 export function createAlarm({ life, log }) {
   // 设一个闹钟。同一 at（毫秒时间戳）只保留一个 pending，避免同一点重复响。
@@ -31,13 +31,12 @@ export function createAlarm({ life, log }) {
     })
   }
 
-  // 扫到期的闹钟：只「认领」不标 fired（#31）。
-  // 以前在 life.update 里先标 fired 再返回去发——fireAlarm 抛错（模型挂/被静默）这条提醒就永久丢了。
-  // 现在两段式：fireDue 认领（claimedAt，多进程不会重复响）→ 发成功 markFired，失败 failFired 退避重试。
+  // 扫到期的闹钟：两段式——fireDue 只认领不标 fired（claimedAt 防多进程重复响），
+  // 发成功 markFired，失败 failFired 退避重试。若先标 fired 再发，发送抛错这条提醒就永久丢了。
   function fireDue(now = Date.now()) {
     return life.update((s) => {
       const due = s.alarms
-        .filter((a) => !a.fired && !(a.claimedAt && now - a.claimedAt < 2 * 60_000) && a.at <= now)
+        .filter((a) => !a.fired && !(a.claimedAt && now - a.claimedAt >= 0 && now - a.claimedAt < 2 * 60_000) && a.at <= now)
         .sort((a, b) => a.at - b.at)
       for (const a of due) a.claimedAt = now
       return due.map((a) => ({ ...a }))

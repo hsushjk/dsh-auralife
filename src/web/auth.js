@@ -23,8 +23,8 @@ function saveSessions(s) {
   writeJson(sessionsFile(), s)
 }
 
-// #8：web-sessions.json 以前是 load→改→save 整份无锁写，两个进程同时登录/登出会互相盖掉。
-// 写操作统一进锁（读保持同步：writeJson 是原子替换，读到的永远是完整文件）。
+// web-sessions.json 的写操作必须进锁，否则两个进程同时读写会互相覆盖。
+// 读保持同步：writeJson 是原子替换，读到的永远是完整文件。
 const SESSIONS_LOCK = { staleMs: 10000, timeoutMs: 8000 }
 async function updateSessions(mutator) {
   return lockAndRun('web-sessions', () => {
@@ -35,8 +35,7 @@ async function updateSessions(mutator) {
   }, SESSIONS_LOCK)
 }
 
-// #8 同一族：users.json 以前也是 loadUsers() 改完 saveUsers() 整份裸写，
-// 两个进程同时建客人/改权限会互相盖掉。所有写操作统一进锁。
+// users.json 同理：写操作统一进锁，避免多进程互相覆盖。
 const USERS_LOCK = { staleMs: 10000, timeoutMs: 8000 }
 async function updateUsers(mutator) {
   return lockAndRun('web-users', () => {
@@ -100,7 +99,7 @@ export function sessionUser(token) {
   const rec = s[token]
   if (!rec) return null
   if (Date.now() - rec.at > SESSION_TTL_MS) {
-    // #8：过期清理是写操作，异步进锁做；读接口本身保持同步。
+    // 过期清理是写操作，异步进锁；读接口保持同步。
     updateSessions((d) => { delete d[token] }).catch(() => {})
     return null
   }
@@ -133,8 +132,8 @@ export function listGuests() {
 
 function nextGuestId(u) {
   const ids = Object.values(u.guests || {}).map((g) => g.id).filter((n) => Number.isFinite(n))
-  // 单调递增、永不复用：删光客人再建也不回到 guest-1（否则新客人会继承前一个人的
-  // 聊天记录/媒体/事实——chatId 就是 subject）。
+  // id 单调递增、永不复用：否则新客人会继承前一个客人（chatId 就是 subject）的
+  // 聊天记录/媒体/事实。
   const max = ids.length ? Math.max(...ids) : 0
   return Math.max(Number(u.guestSeq) || 0, max) + 1
 }
@@ -155,7 +154,7 @@ export async function createGuest({ username, displayName, note }) {
       username: String(username),
       displayName: String(displayName || username),
       note: String(note || ''),
-      // 默认只聊天。完全权限是主人事后手动点开的白名单，不在创建时一把全开（#44）。
+      // 客人只有 social 一档；full 只属于主人，创建时不放开。
       level: 'social',
       salt,
       hash: hashPassword(password, salt),
@@ -165,10 +164,18 @@ export async function createGuest({ username, displayName, note }) {
   })
 }
 
+// 改密码后，该 subject 名下已签发的会话必须全部失效，否则旧 token 在 30 天 TTL 内仍可用。
+// 失败要抛给调用方如实上报，不能吞掉显示成功。
+async function invalidateSessions(subject) {
+  await updateSessions((s) => {
+    for (const [k, v] of Object.entries(s)) if (v && v.subject === subject) delete s[k]
+  })
+}
+
 // 改权限要立刻作用到已登录的会话，否则客人要等重新登录才生效。
 async function syncSessionLevels(subject, level) {
-  // #8：拿不到锁就「整份读改写」是更糟的行为——正好会把别的进程刚写进去的会话盖回去。
-  // 这里失败就抛出去，由调用方把「没同步成功」如实报给面板（而不是吞掉显示成功）。
+  // 拿不到锁就跳过锁做整份读改写，会把别的进程刚写入的会话盖回去。失败必须抛出，
+  // 由调用方如实上报没同步成功，不能吞掉显示成功。
   await updateSessions((s) => {
     for (const rec of Object.values(s)) {
       if (rec && rec.subject === subject) rec.level = level
@@ -177,10 +184,10 @@ async function syncSessionLevels(subject, level) {
 }
 
 export async function updateGuest(subject, { displayName, note, username, password, level } = {}) {
-  // #4/#44：客人只有「只聊天和空间」一档，full 只属于主人本人，不再接受把客人设成 full。
+  // 客人只有「只聊天和空间」一档，full 只属于主人本人，不接受把客人设成 full。
   if (level !== undefined && level !== 'social') return { ok: false, reason: '客人只有「只聊天和空间」这一档，完全权限已取消' }
   if (password && String(password).length < 6) return { ok: false, reason: '密码至少 6 位' }
-  // #8：改客人资料/权限也是整份写，进锁；会话 level 在锁外同步（另一把锁）。
+  // 改客人资料/权限是整份写，进锁；会话 level 用另一把锁同步。
   const out = await updateUsers((u) => {
     const g = u.guests[subject]
     if (!g) return { ok: false, reason: '没有这个客人' }
@@ -195,24 +202,33 @@ export async function updateGuest(subject, { displayName, note, username, passwo
     }
     return { ok: true, level: g.level }
   })
+  const warnings = []
+  if (out.ok && password) {
+    try {
+      await invalidateSessions(subject)
+    } catch (error) {
+      warnings.push('密码已保存，但旧会话没失效（别的进程正在写会话）：' + (error?.message || error))
+    }
+  }
   if (out.ok && level === 'social') {
     try {
       await syncSessionLevels(subject, out.level)
     } catch (error) {
-      // 资料/权限已经存进 users.json 了，但已登录会话还是旧档位：接口语义是「已保存 + 有警告」，
-      // 不能报 ok:false（面板会以为没生效）；warning 让前端提示「请再点一次同步」。
-      return { ok: true, level: out.level, warning: '权限已保存，但已登录的会话没同步（别的进程正在写会话）：' + (error?.message || error) + '；请再点一次同步' }
+      // 资料/权限已存进 users.json，但已登录会话还是旧档位：接口语义是「已保存 + 有警告」，
+      // 不能报 ok:false，否则面板会以为没生效。
+      warnings.push('权限已保存，但已登录的会话没同步（别的进程正在写会话）：' + (error?.message || error) + '；请再点一次同步')
     }
   }
   const { level: _ignored, ...rest } = out
+  if (warnings.length) rest.warning = warnings.join('；')
   return rest
 }
 
 export async function changePassword(subject, oldPassword, newPassword) {
   if (!newPassword) return { ok: false, reason: '新密码不能为空' }
   if (String(newPassword).length < 6) return { ok: false, reason: '密码至少 6 位' }
-  // #8：改密码也是整份写，进锁，避免和别的写操作互相覆盖。
-  return updateUsers((u) => {
+  // 改密码是整份写，进锁，避免和其他写操作互相覆盖。
+  const out = await updateUsers((u) => {
     const acc = subject === 'owner' ? u.owner : u.guests?.[subject]
     if (!acc) return { ok: false, reason: '没有这个账号' }
     const h = hashPassword(oldPassword, acc.salt)
@@ -223,11 +239,20 @@ export async function changePassword(subject, oldPassword, newPassword) {
     acc.hash = hashPassword(newPassword, acc.salt)
     return { ok: true }
   })
+  if (out.ok) {
+    try {
+      await invalidateSessions(subject)
+    } catch (error) {
+      // 密码已改，但旧会话没清掉：如实报 warning，让前端提示用户重新登录。
+      return { ok: true, warning: '密码已改，但旧会话没失效（别的进程正在写会话）：' + (error?.message || error) + '；请重新登录' }
+    }
+  }
+  return out
 }
 
 export async function deleteGuest(subject) {
   if (!loadUsers().guests?.[subject]) return { ok: false, reason: '没有这个客人' }
-  // 先清会话、再删用户：反过来的话，会话写失败会留下「指向不存在客人」的孤儿会话。
+  // 先清会话再删用户：反过来会话写失败会留下指向不存在客人的孤儿会话。
   try {
     await updateSessions((s) => {
       for (const [k, v] of Object.entries(s)) if (v.subject === subject) delete s[k]

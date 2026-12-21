@@ -8,7 +8,7 @@ const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1
 
 const newId = (p = 'd') => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
-// 空间日记节奏内置（/ 改）：没有篇数上限、没有强制间隔、没有「计划」。
+// 空间日记节奏内置：没有篇数上限、没有强制间隔、没有「计划」。
 // 触发器三种
 //   1. 想写就写：Ta 自己有 web_write_diary 工具，任何时候都能写；
 //   2. 闲着：距最后一条主人消息 ≥ 3 小时（醒着时段 08:00-23:30），每天最多 2 篇；
@@ -31,8 +31,7 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
   })
   let busy = false
   let lastFailAt = 0
-  // #6：「有感而发」的由头要能跨进程/跨重启活下来，而且要有时效——
-  // 14:00「聊得难受」的由头不该被 22:00 的闲着日记拿去用；进程重启也不该丢。
+  // 「有感而发」的由头要跨进程/跨重启活下来，且有时效：14:00 的由头不该被 22:00 的闲着日记拿去用。
   // 存在 state.json 里（单槽，新事件覆盖旧事件），超过 6 小时自动作废。
   const CUE_TTL_MS = 6 * 3600_000
   function noteEvent(cue) {
@@ -47,8 +46,7 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
     return String(c.text)
   }
 
-  // #6：写日记的公共流程：认领过的「due」时间戳失败时要按 at 精确回滚，
-  // 不能用 pop()——那会删掉另一个进程刚认领的那条，把当天名额漏回去。
+  // 认领过的「due」时间戳失败时按 at 精确回滚：pop() 会删掉另一个进程刚认领的那条，把当天名额漏回去。
   async function runDiary(trigger, at) {
     let cue = ''
     try { cue = freshCue(state()) } catch {}
@@ -119,7 +117,7 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
   async function writeDiary({ visibility, force = false, cue = '' } = {}) {
     if (busy && !force) return { ok: false, message: '上一篇还在写' }
     busy = true
-    // #6：cue 可以由调用方显式传入（噩梦），没传就用 state 里存的那条（6 小时内有效）。
+    // cue 可以由调用方显式传入（噩梦），没传就用 state 里存的那条（6 小时内有效）。
     if (!cue) { try { cue = freshCue(state()) } catch {} }
     try {
       const now = new Date()
@@ -159,15 +157,15 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
     const nowMin = now.getHours() * 60 + now.getMinutes()
     const inWindow = nowMin >= toMin(DIARY_BUILTIN.quietFrom) && nowMin <= toMin(DIARY_BUILTIN.quietTo)
 
-    // #36：双进程抢写——不能「先看再写」（两边都看到 due、锁外各写一篇）。
-    // 锁内先认领：通过就把时间戳推进 triggers（占住这次名额），写失败再回滚。
+    // 双进程抢写不能「先看再写」（两边都看到 due、锁外各写一篇）：锁内先认领，
+    // 通过就把时间戳推进 triggers（占住名额），写失败再回滚。
     let spikeAt = 0
     const gates = await update((s) => {
       if (!s.triggers || s.triggers.day !== today) s.triggers = { day: today, idle: [], event: [], eventAt: 0 }
       let dueIdle = false
       if (inWindow) {
-        // #37：hub.lastOwnerChatAt 是进程内存，重启归零；用 life.lastSeenAt（落盘）兜底，
-        // 不然「主人 3 小时没说话」这个条件重启后永远不成立，日记触发器废掉。
+        // hub.lastOwnerChatAt 是进程内存，重启归零；用 life.lastSeenAt（落盘）兜底，
+        // 否则「主人 3 小时没说话」重启后永远不成立，日记触发器废掉。
         const lastChat = Math.max(
           Number(hub.lastOwnerChatAt) || 0,
           Number(life?.load?.().life?.lastSeenAt) || 0,
@@ -176,10 +174,9 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
       }
       let dueEvent = false
       if (!dueIdle) {
-        // chemistry.history 每条只存「这次事件涨跌了多少」（dopamine/cortisol/serotonin 都是增量），
-        // 不是 0-100 的绝对水平。以前拿增量去比「偏离基线 20 / 皮质醇 65」，只要当天有一条
-        // 记录（哪怕全是 0）就恒真 → 10 分钟防重窗口一过必然再写一篇，天天两篇。
-        // 现在按增量阈值找「最近一次真正的大波动」，并用 eventAt 记下已被哪篇日记消费过。
+        // chemistry.history 每条只存「这次事件涨跌了多少」（增量），不是 0-100 的绝对水平；
+        // 拿增量去比绝对基线会恒真，防重窗口一过必然再写一篇。按增量阈值找「最近一次真正的大波动」，
+        // 并用 eventAt 记下已被哪篇日记消费过。
         let latest = null
         try {
           const hist = (life && life.load && life.load().chemistry && life.load().chemistry.history) || []
@@ -275,7 +272,7 @@ export function createAzone({ getConfig, hub, log, onDiary, life }) {
     const startOfToday = new Date()
     startOfToday.setHours(0, 0, 0, 0)
     const todayCount = s.history.filter((e) => e.at >= startOfToday.getTime()).length
-    // 删「计划 N 篇」——没有计划，想写就写；触发器见 tick()（闲着/有必要）
+    // 没有计划，想写就写；触发器见 tick()（闲着/有必要）
     const idleLeft = Math.max(0, DIARY_BUILTIN.idleDailyMax - ((s.triggers && s.triggers.idle) || []).length)
     const eventLeft = Math.max(0, DIARY_BUILTIN.eventDailyMax - ((s.triggers && s.triggers.event) || []).length)
     return { today: todayCount, total: s.history.length, idleLeft, eventLeft }

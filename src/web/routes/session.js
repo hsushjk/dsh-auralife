@@ -34,7 +34,7 @@ export function register(router, ctx) {
   router.add('POST', 'api/setup', async (req, res) => {
     if (!needSetup()) return json(res, { ok: false, reason: '已经有主人了' })
     const b = await readBody(req)
-    if (!b.pledge) return json(res, { ok: false, reason: '先答应两件事：不用 Ta 开播圈钱、不放 Ta 污染社区' })
+    if (!b.pledge) return json(res, { ok: false, reason: '需要先勾选「同意」和「知晓」再继续' })
     const r = await setupOwner({ username: b.username, password: b.password })
     if (r.ok) {
       const extra = { pledge: true }
@@ -135,7 +135,7 @@ export function register(router, ctx) {
 
   router.add('POST', 'api/stream-ticket', async (req, res) => {
     const me = requireUser(req, res); if (!me) return
-    // #12：ticket 一次性、60 秒有效，开 EventSource 用；token 不再走 URL。
+    // ticket 一次性、60 秒有效，开 EventSource 用；token 不走 URL。
     const ticket = issueStreamTicket(me)
     if (!ticket) return json(res, { ok: false, reason: '拿不到票据' })
     return json(res, { ok: true, ticket })
@@ -157,8 +157,8 @@ export function register(router, ctx) {
   router.prefix('DELETE', 'api/guests/', async (req, res, url, p) => {
     const me = requireOwner(req, res); if (!me) return
     const subject = decodeURIComponent(p.slice('api/guests/'.length))
-    // A4：先按 chatId 把数据收干净，成功后才删账号——否则账号先没了、清理再失败，
-    // 就成了「删不掉、也清不干净」的残留。清理失败保留账号，面板可重试（清理本身可重入）。
+    // 先清数据、成功后才删账号：否则账号先没了、清理再失败，会留下删不掉也清不干净的残留。
+    // 清理失败保留账号，面板可重试（清理本身可重入）。
     try {
       await ctx.deps?.hub?.purgeChatData?.(subject)
       await ctx.deps?.memory?.store?.purgeChat?.(subject)

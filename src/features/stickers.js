@@ -11,9 +11,9 @@ const ext = (mime) => ({ 'image/png': 'png', 'image/gif': 'gif', 'image/webp': '
 
 export const DEFAULT_TAGS = ['开心', '卖萌', '生气', '委屈', '无语', '嘲讽', '疑惑', '早晚安']
 
-// 表情库上限内置（DESIGN-modular.md §3）。
+// 表情库上限内置。
 const LIBRARY_MAX = 300
-// 索引读-改-写统一用这把锁：双进程同时收图/改图时后写会覆盖先写，索引丢图（#42）。
+// 索引读-改-写统一用这把锁：双进程同时收图/改图时后写会覆盖先写，索引丢图。
 const LOCK_OPTS = { staleMs: 10000, timeoutMs: 10000 }
 
 export function loadLibrary() {
@@ -65,6 +65,31 @@ export function pickForReply(items, replyText) {
   return items[Math.floor(Math.random() * items.length)]
 }
 
+// 表情库是空的、或模型写的标签匹配不到时，用 emoji 顶上——发出去的是普通文本，客户端不用改。
+const EMOJI_MAP = {
+  '开心': '😄', '高兴': '😄', '笑': '😄', '哈哈哈': '😂', '笑死': '😂',
+  '卖萌': '🥰', '撒娇': '🥰', '可爱': '🥰',
+  '生气': '😠', '愤怒': '😠', '恼': '😠',
+  '委屈': '🥺', '难过': '😢', '伤心': '😢', '哭': '😭',
+  '无语': '😑', '无奈': '😑',
+  '嘲讽': '🙄', '白眼': '🙄', '翻白眼': '🙄',
+  '疑惑': '❓', '疑问': '❓', '问号': '❓', '思考': '🤔',
+  '早晚安': '🌙', '晚安': '🌙', '早安': '☀️', '早上好': '☀️',
+  '爱': '❤️', '喜欢': '❤️', '爱心': '❤️',
+  '赞': '👍', '加油': '💪', '好的': '👌', 'ok': '👌', '谢谢': '🙏', '感谢': '🙏',
+  '再见': '👋', '拜拜': '👋', '惊讶': '😲', '震惊': '😲', '困': '😴', '睡': '😴',
+}
+export function stickerEmoji(query) {
+  const q = String(query || '').trim().toLowerCase()
+  if (!q) return '💬'
+  if (EMOJI_MAP[q]) return EMOJI_MAP[q]
+  // 包含匹配：模型可能写「很开心」「开心大笑」
+  for (const [key, emoji] of Object.entries(EMOJI_MAP)) {
+    if (q.includes(key) || key.includes(q)) return emoji
+  }
+  return '💬'
+}
+
 export function pickEvict(items) {
   const pool = items.filter((i) => i.from !== 'manual' && i.from !== 'panel')
   if (!pool.length) return null
@@ -103,7 +128,7 @@ export function createStickerStore({ dsh, getConfig, log }) {
     if (!mime.startsWith('image/')) return { ok: false, reason: '不是图片' }
     const { width, height } = imageSize(buf)
     const item = { md5, file: `manual-${md5}.${ext(mime)}`, name: String(name).slice(0, 12), tags, from, at: Date.now(), width, height, bytes: buf.length }
-    // 判重 + 写文件 + push + save 必须在同一把锁里，否则双进程并发收图会各写各的索引（#42）。
+    // 判重 + 写文件 + push + save 必须在同一把锁里，否则双进程并发收图会各写各的索引。
     const added = await lockAndRun('sticker-lib', () => {
       const lib = loadLibrary()
       const exist = lib.items.find((i) => i.md5 === md5)
@@ -146,7 +171,7 @@ export function createStickerStore({ dsh, getConfig, log }) {
   }
 
   function markUsed(md5) {
-    // 多进程下 library 的读-改-写要进锁（审计：无锁 RMW）。锁现在是异步的，这里 fire-and-forget 但要接住错误。
+    // 多进程下 library 的读-改-写要进锁。锁是异步的，这里 fire-and-forget 但要接住错误。
     lockAndRun('sticker-lib', () => {
       const lib = loadLibrary()
       const it = lib.items.find((i) => i.md5 === md5)
@@ -198,6 +223,7 @@ export function createStickerStore({ dsh, getConfig, log }) {
     resolve,
     library: loadLibrary,
     match: (q) => matchSticker(loadLibrary().items, q),
+    emoji: (q) => stickerEmoji(q),
     pickForReply: (t) => pickForReply(loadLibrary().items, t),
   }
 }

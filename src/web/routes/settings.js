@@ -1,5 +1,4 @@
-// web/routes/settings.js — 设置 / 状态 / 生命总览路由。
-// 彻底化后：status 不再有 speakUp/selfDrive 假键；自驱统一为 drive；便签变成执念池 wishes。
+// 设置 / 状态 / 生命总览路由。自驱统一为 drive，便签即执念池 wishes。
 import { readPersona } from '../../persona/personas.js'
 import { modulesSummary } from '../../core/modules.js'
 import { readJson, dataDir } from '../../core/store.js'
@@ -91,8 +90,8 @@ export function register(router, ctx) {
       alarms: alarm ? alarm.list() : [],
       // 上下文兜底估算用量占模型窗口的比例，接近 85% 会自动归档旧会话、开新会话。
       context: (() => { try { return hub.contextUsage ? hub.contextUsage('owner', true) : null } catch { return null } })(),
-      // 部署探针：DSH 每次启动时 host.js 写 boot.json（记录加载的代码修改时间）。
-      // 前端显示它，用户一眼就知道当前跑的是哪份代码，不用再猜「部署了没有」。
+      // 部署探针：DSH 启动时 host.js 写 boot.json（记录加载代码的修改时间），
+      // 前端据此显示当前跑的是哪份代码。
       boot: (() => { try { return readJson(dataDir('boot.json'), null) } catch { return null } })(),
     })
   })
@@ -101,14 +100,14 @@ export function register(router, ctx) {
     const me = requireOwner(req, res); if (!me) return
     return json(res, {
       ok: true,
-      version: VERSION, // 关于页「版本」此前漏了这个字段，前端一直显示「…」
+      version: VERSION, // 关于页「版本」
       platform: process.platform, // 前端按平台隐藏 win 语音卡等
       host: (() => { try { return hostInfo ? hostInfo() : null } catch { return null } })(), // 关于页（DSH 版本/系统）
       stats: hub.stats(),
       diary: azone.state(),
       diaryStats: azone.stats(),
       drive: drive.state(),
-      // 睡眠/梦是硬状态（#18）：状态栏不该只看钟点，要看她实际睡没睡、刚才做没做梦。
+      // 睡眠/梦是硬状态：状态栏要看实际睡没睡、做没做梦，不能只看钟点。
       sleep: (() => { try { return sleep ? sleep.state() : null } catch { return null } })(),
       memory: memory.stats(),
       self: self ? self.list() : null,
@@ -132,7 +131,7 @@ export function register(router, ctx) {
     }
   })
 
-  // 执念池（取代旧 api/selfdrive 便签）
+  // 执念池
   router.add('GET', 'api/wishes', async (req, res) => {
     const me = requireOwner(req, res); if (!me) return
     return json(res, { ok: true, wishes: wishes.list() })
@@ -143,7 +142,7 @@ export function register(router, ctx) {
     const b = await readBody(req)
     if (b?.resolve) {
       const w = await wishes.resolve(String(b.id || ''), String(b.closedBy || ''))
-      // 了结一桩心事：多巴胺小涨（+4，事情成了）+ 血清素涨（+2，踏实了）。
+      // 了结执念：多巴胺 +4、血清素 +2。
       if (w) {
         await Promise.resolve(chemistry?.event?.({ dopamine: 4, serotonin: 2 }, '了结了一桩心事')).catch(() => {})
       }

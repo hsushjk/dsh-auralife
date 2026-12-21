@@ -10,7 +10,7 @@
 // → LLM 生成器官（meta + 受控代码）→ guardOrgan 静态检查 + worker 干跑 → 落盘 status=active
 // → host.js 立刻 loadSelfMade 热加载。
 //
-// 安全模型（DSH agent 本身有 shell/文件工具，所以「人工审批」是假动作，已取消）：
+// 安全模型（DSH agent 本身有 shell/文件工具，人工审批无意义，故不设）：
 // 1. guardOrgan 静态闸：拒绝 require/process/动态 import/全局 fetch/原型链逃逸等（提高门槛，不是唯一防线）；
 // 2. worker_threads 运行时隔离：每个 self-made 器官一个独立 Worker，死循环/process.exit/崩溃只杀自己，
 //    宿主靠加载/调用超时兜底并 terminate，连续失败熔断；
@@ -138,8 +138,8 @@ export function createOrganHost({ dsh, getConfig, log }) {
     return out
   }
 
-  // 能力清单单独拆出来（#7）：清单是「我有什么器官」，可以会话级缓存；
-  // 而器官的 contextLine 是「此刻的身体状态」，每轮说话都要按最新数值重算。
+  // 能力清单与 contextLine 拆成两个函数：前者是静态能力（可会话级缓存），
+  // 后者是「此刻的身体状态」，每轮说话都要按最新数值重算。
   const capabilityLine = () => {
     const active = [...organs.values()].filter((o) => o.status === 'active')
     if (!active.length) return ''
@@ -384,7 +384,7 @@ export function createOrganHost({ dsh, getConfig, log }) {
   }
 
   // 器官目录签名：目录里所有文件（含拆出来的子模块）的路径+大小+mtime。
-  // 只盯 manifest/index 会漏掉「器官拆成多个文件、改的是别的文件」的情况（#39）。
+  // 只盯 manifest/index 会漏掉「器官拆成多个文件、改的是别的文件」的情况。
   const signatureOf = (dirPath) => {
     const parts = []
     const walk = (d, rel) => {
@@ -431,7 +431,7 @@ export function createOrganHost({ dsh, getConfig, log }) {
       if (!existsSync(manifestPath) || !existsSync(indexPath)) continue
       const manifest = readJson(manifestPath, null)
       if (!manifest || !manifest.id) continue
-      // 幂等：已热加载、worker 活着、且目录签名没变才跳过。目录里任何文件改了都要重载（#39）。
+      // 幂等：已热加载、worker 活着、且目录签名没变才跳过；目录里任何文件改了都重载。
       const sig = signatureOf(dirPath)
       const existing = organs.get(manifest.id)
       if (existing && existing.status === 'active' && existing.instance && !(existing.runtime && existing.runtime.failed) && existing.runtime && existing.runtime.sign === sig) continue

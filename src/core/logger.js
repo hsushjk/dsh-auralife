@@ -41,9 +41,7 @@ export function createLogger({ dsh, getMaxBytes = () => DEFAULT_MAX_BYTES } = {}
     return entry
   }
 
-  // child 可以继续链下去：logger.child('organs').child('clock') → area 拼成 organs:clock。
-  // （此前 child 返回的对象没有 child 方法，organ-host 的 apiFor 调 logger.child() 会抛
-  // 「logger.child is not a function」，导致器官热加载全部失败。）
+  // child 可链式调用：logger.child('organs').child('clock') → area 拼成 organs:clock。
   function child(area) {
     const c = {}
     for (const lv of LEVELS) c[lv] = (...args) => write(lv, area, args.map(fmt).join(' '))

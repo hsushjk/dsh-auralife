@@ -6,7 +6,7 @@ import { dataDir } from '../core/store.js'
 const TEMPLATES = fileURLToPath(new URL('./templates/', import.meta.url))
 const README = 'Interface.md'
 
-// 翻唱槽删除；「本地接口」改名「自定义接口」，三个槽分别并入 TTS/STT/生图的「自定义」档。
+// 三个本地槽：TTS/生图/ASR，各对应 local/ 下同名脚本文件，走「自定义」档位。
 export const SLOTS = {
   tts: { file: 'tts.mjs', title: '语音合成', timeoutMs: 60_000, example: 'GPT-SoVITS（http://127.0.0.1:9880，参考音频在 D:/voices/ref.wav）' },
   image: { file: 'image.mjs', title: '生图', timeoutMs: 300_000, example: 'SD WebUI（http://127.0.0.1:7860）或 ComfyUI（http://127.0.0.1:8188）' },

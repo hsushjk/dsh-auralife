@@ -23,7 +23,7 @@ export function rememberTurnText(map, turn, text) {
   }
 }
 
-// ---- 轮结束标记 ----
+// 轮结束标记
 export function initTurnLedger() {
   return { settledTurns: new Set() }
 }

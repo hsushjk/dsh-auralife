@@ -9,10 +9,10 @@ import { dataDir } from '../core/store.js'
 
 export const PYENV_DIR = process.env.AURALIFE_PYENV || join(homedir(), 'AuraLife', 'pyenv')
 
-// 语音缓存保留 30 天：同样的文字+音色不重复合成（#45）。
+// 语音缓存保留 30 天：同样的文字+音色不重复合成。
 const CACHE_TTL_MS = 30 * 86400_000
 
-// #9：清扫是同步 readdir+stat，缓存上千文件会卡事件循环。改成后台异步、每小时最多一次。
+// 清扫后台异步、每小时最多一次：热路径上不做同步 readdir+stat，缓存上千文件会卡事件循环。
 let lastCleanupAt = 0
 async function cleanupDir(d) {
   let names = []
@@ -26,7 +26,7 @@ async function cleanupDir(d) {
   }
 }
 
-// 命中缓存时刷一下 mtime：常说的句子不该在 30 天后被当过期清掉（#9）。
+// 命中缓存时刷一下 mtime：常说的句子不该在 30 天后被当过期清掉。
 function touchCache(file) {
   try { utimes(file, new Date(), new Date()).catch(() => {}) } catch { /* 忽略 */ }
 }
@@ -65,7 +65,7 @@ function outDir() {
   const d = dataDir('voice-cache')
   mkdirSync(d, { recursive: true })
 
-  // 异步清扫、每小时最多一次（#9）：热路径上不再同步 readdir+stat 整个目录。
+  // 清扫后台异步、每小时最多一次。
   if (Date.now() - lastCleanupAt > 3600_000) {
     lastCleanupAt = Date.now()
     cleanupDir(d).catch(() => {})
@@ -73,7 +73,7 @@ function outDir() {
   return d
 }
 
-// ---- 语音缓存（#45）：按「文字 + 合成参数」的 hash 命名，命中就直接复用 ----
+// 语音缓存按「文字 + 合成参数」的 hash 命名，命中直接复用。
 function cacheKeyOf(text, opt = {}) {
   return createHash('sha1').update(JSON.stringify({
     text,
@@ -164,7 +164,7 @@ export async function installEdge(log) {
     }
   }
   if (r.code !== 0) return { ok: false, message: '安装 edge-tts 失败：' + r.err.slice(-300) }
-  return { ok: true, message: '语音组件装好了' }
+  return { ok: true, message: '语音组件安装完成' }
 }
 
 async function findOrFetchUv(log) {
@@ -311,7 +311,7 @@ export const voiceConverters = []
 export async function textToSpeech(text, opt = {}, log) {
   const clean = String(text || '').trim()
   if (!clean) throw new Error('没有要念的文字')
-  // 同一句话同一个音色只合成一次（#45）。
+  // 同一句话同一个音色只合成一次。
   const cacheKey = cacheKeyOf(clean, opt)
   const cached = findCached(cacheKey)
   if (cached) return { file: cached, engine: 'cache' }
@@ -319,8 +319,9 @@ export async function textToSpeech(text, opt = {}, log) {
   let engine = ''
   const provider = opt.provider || 'auto'
   const openaiCfg = { baseUrl: opt.ttsBaseUrl, apiKey: opt.ttsApiKey, ttsModel: opt.ttsModel, ttsVoice: opt.ttsVoice }
-
-  const wantEngine = (opt.engine && opt.engine !== 'auto') ? opt.engine : (['cosyvoice', 'gptsovits', 'http'].includes(provider) ? provider : '')
+  // engine 字段优先：显式指定时按它分派，不再被 provider 的自动分支抢走；失败仍走 Windows 兜底。
+  const explicit = opt.engine && opt.engine !== 'auto' ? opt.engine : ''
+  const wantEngine = explicit || (['cosyvoice', 'gptsovits', 'http'].includes(provider) ? provider : '')
   const local = { cosyvoice: cosyvoiceSynth, gptsovits: gptsovitsSynth, http: httpSynth }[wantEngine]
   if (local) {
     try {
@@ -331,7 +332,7 @@ export async function textToSpeech(text, opt = {}, log) {
     }
   }
 
-  if (!file && (provider === 'openai' || provider === 'auto') && openaiCfg.baseUrl) {
+  if (!file && (explicit ? explicit === 'openai' : (provider === 'openai' || provider === 'auto')) && openaiCfg.baseUrl) {
     try {
       file = await openaiSynth(clean, openaiCfg)
       engine = 'openai'
@@ -340,7 +341,7 @@ export async function textToSpeech(text, opt = {}, log) {
     }
   }
 
-  if (!file && (provider === 'edge' || provider === 'auto') && edgeInstalled()) {
+  if (!file && (explicit ? explicit === 'edge' : (provider === 'edge' || provider === 'auto')) && edgeInstalled()) {
     try {
       file = await edgeSynth(clean, opt.voice || 'zh-CN-XiaoyiNeural', opt.rate, opt.pitch)
       engine = 'edge'
@@ -385,7 +386,11 @@ async function prepareStt(stt, log) {
     if (!pid) return
     const task = stt.prepare(pid, {})
     if (task && typeof task.then === 'function') {
-      await Promise.race([task, new Promise((r) => setTimeout(r, 60000))])
+      let timer
+      await Promise.race([
+        task,
+        new Promise((r) => { timer = setTimeout(r, 60000) }),
+      ]).finally(() => clearTimeout(timer))
     }
   } catch (error) {
     log?.debug?.('识别器准备没成功（继续直接试一次）：' + error.message)

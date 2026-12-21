@@ -31,12 +31,11 @@ export function applyTheme() {
   const t = themeCfg()
   const mode = t.mode || 'follow'
   const wall = mode === 'acrylic' || mode === 'frosted'
-  // 回退主题重排——恢复 acrylic + frosted 双玻璃主题；只留「背景亮度」一个调节（0-100，默认 100=不处理）。
   const ac = (t.acrylic && typeof t.acrylic === 'object') ? t.acrylic : {}
   const numIn = (v, dflt) => { const n = Number(v); return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : dflt }
   const cssBrightness = (numIn(ac.brightness, 100) / 100).toFixed(2)
   document.body.style.setProperty('--wall-img-brightness', cssBrightness)
-  // 无背景图的玻璃模式：固定深色黑灰，别跟系统跑成白底糊白
+  // 无背景图的玻璃模式固定深色，避免跟系统跑成白底糊白
   let dark
   if (mode === 'light') dark = false
   else if (mode === 'dark') dark = true
@@ -46,7 +45,7 @@ export function applyTheme() {
   if (document.body.dataset.theme !== theme) document.body.dataset.theme = theme
   if (wall) { if (document.body.dataset.wall !== mode) document.body.dataset.wall = mode }
   else if (document.body.dataset.wall) delete document.body.dataset.wall
-  // 玻璃模式没背景图时打纯色黑灰底，跟主题深浅无关
+  // 玻璃模式无背景图时打纯色深灰底，与主题深浅无关
   const plain = wall && !t.background
   if (plain) { if (document.body.dataset.wallplain !== '1') document.body.dataset.wallplain = '1' }
   else if (document.body.dataset.wallplain) delete document.body.dataset.wallplain

@@ -13,7 +13,7 @@ import { mimeOf } from '../core/image.js'
 
 export const SEGMENT_LIMIT = 100
 export const IDLE_MS = 2 * 60 * 1000
-// 聊天记录保留天数内置（DESIGN-modular.md §3）：记忆编码要读原文，30 天更稳妥。
+// 聊天记录保留天数内置：记忆编码要读原文，30 天更稳妥。
 export const DEFAULT_KEEP_DAYS = 30
 // 孤儿媒体（没有任何消息引用）至少放这么久再删，避免和"写文件→写消息"之间的窗口打架
 export const ORPHAN_GRACE_MS = 60 * 60 * 1000
@@ -366,7 +366,7 @@ export function createHistory({ log = console, emit = () => {}, getKeepDays = ()
 
   // 过期清理：整片比 keepDays 还旧就删掉（连带这片的媒体文件），
   // 再顺手扫一遍 media 目录里过期/没人要的文件。
-  // 注意：sweep / splitCurrent / finalize 都会重写 index、删段文件，
+  // sweep / splitCurrent / finalize 都会重写 index、删段文件，
   // 必须和 append/patchLast 用同一把 `hist-<chatId>` 锁，否则会拿旧 index 覆盖新段 / 删掉刚写进去的消息。
   function sweepLocked(chatId) {
     const days = keepDays()
@@ -546,7 +546,7 @@ export function createHistory({ log = console, emit = () => {}, getKeepDays = ()
     return { segments: idx.segments.length, messages: totalOf(chatId), textBytes: bytes, mediaBytes }
   }
 
-  // 轮换兜底估算只数「本会话开始之后」的消息，避免把更早的旧对话算进上下文用量（用户指出过这件事）。
+  // 轮换兜底估算只数「本会话开始之后」的消息，避免把更早的旧对话算进上下文用量。
   function bytesSince(chatId, since) {
     const t0 = Number(since) || 0
     const idx = readIndex(chatId)

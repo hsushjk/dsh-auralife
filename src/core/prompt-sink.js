@@ -1,9 +1,7 @@
 import { numOr } from './store.js'
 
-// 提示词记录钩子（契约）
-//
-// 每轮真正发给模型的 content（admit 之后、宿主注入块也算）都会以事件形式交给
-// 订阅者。器官/插件要留痕、做审计、统计上下文组成，都挂在这里，不要改核心链路。
+// 提示词记录钩子（契约）：每轮真正发给模型的 content（admit 之后，宿主注入块也算）
+// 以事件形式交给订阅者。器官/插件留痕、审计、统计上下文组成都挂在这里，不改核心链路。
 //
 // 事件形状（PromptEvent）：
 //   chatId    string  会话标识：'owner' / 客人 id / 'system:diary' 等
@@ -12,11 +10,11 @@ import { numOr } from './store.js'
 //   sender    string  触发这轮的用户标识，系统轮为空串
 //   senders   string[] 这一轮所有参与者（主人+客人合并时 > 1）
 //   role      string  通常是 'user'
-//   blocks    array   实际发送的 content 数组（已 admit，可能是 [{type:'text'},…]）
-//   injected  number  宿主注入块在 blocks 里的下标，-1 表示没有；目前只有身体状态块，恒为 0
+//   blocks    array   实际发送的 content 数组（已 admit）
+//   injected  number  宿主注入块在 blocks 里的下标，-1 表示没有
 //
-// 订阅：hub.onPrompt(fn) → 返回取消订阅函数。fn 可以是 async；抛错/拒绝只记一条
-// 警告，不影响回复链路。没有订阅者时 emit 是空操作（默认什么都不做）。
+// 订阅：hub.onPrompt(fn) → 返回取消订阅函数。fn 可以是 async；抛错/拒绝只记一条警告，
+// 不影响回复链路。没有订阅者时 emit 是空操作。
 
 const MAX_WARN_MS = 60_000
 
@@ -47,7 +45,7 @@ export function createPromptSink({ log = console } = {}) {
   }
 
   return {
-    // 注册记录器，返回取消订阅函数。传函数以外的东西直接拒绝，免得静默挂了个空的。
+    // 注册记录器，返回取消订阅函数；非函数直接拒绝，避免静默挂上无效订阅者。
     register(fn) {
       if (typeof fn !== 'function') throw new TypeError('onPrompt 只接受函数')
       listeners.add(fn)

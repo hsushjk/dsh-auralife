@@ -12,8 +12,8 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: auralife-owner
-        name: AuraLife · 主人私聊
-        description: AuraLife在网页上和主人私聊时用：人格 + 完整工具
+        name: AuraLife · 主人聊天
+        description: 完整能力
         order: 60
         plugins:
           - id: persona
@@ -21,8 +21,6 @@
             config:
               prefix: "{{auralife_persona}}\n\n{{auralife_rules_owner}}"
               complete: true
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
@@ -62,7 +60,7 @@
       config:
         id: auralife-guest
         name: AuraLife · 客人聊天
-        description: AuraLife在网页上和客人聊天时用：人格 + 只有网页社交工具，没有任何电脑操作能力
+        description: 人格 + 社交，没有操作能力
         order: 61
         plugins:
           - id: persona
@@ -70,8 +68,6 @@
             config:
               prefix: "{{auralife_persona}}\n\n{{auralife_rules_social}}"
               complete: true
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
           - id: compaction
             name: cordis:group
             group: true

@@ -70,7 +70,7 @@ export function createWishes({ getConfig, life, log }) {
     return life.load().wishes
   }
 
-  // #32：只从「open」里挑最挂念的；已了结的心愿不该再被当成开口的由头。
+  // 只从「open」里挑最挂念的；已了结的心愿不再被当成开口的由头。
   function top(now = Date.now()) {
     const ws = list().filter((w) => w && w.status === 'open')
     let best = null
@@ -87,7 +87,7 @@ export function createWishes({ getConfig, life, log }) {
     return String(text || '').toLowerCase().replace(/[\s，。！？、；：""''（）()【】\[\]，.!?;:]/g, '')
   }
 
-  // #34：带来源地种执念（chatId 只作为来源标签；同一句已有 open 的就不重复种）。
+  // 带来源种执念（chatId 只作来源标签；同一句已有 open 的就不重复种）。
   function add(text, opts = {}) {
     const t = String(text || '').trim().slice(0, 200)
     if (!t) return Promise.resolve(null)
@@ -109,8 +109,8 @@ export function createWishes({ getConfig, life, log }) {
     return life.bumpWish(id, by)
   }
 
-  // #33：真拿它开口/去做过之后，要大幅抵掉张力；张力归零或放置超过 3 天就自然结束，
-  // 不再像以前那样只 +1 relief、张力钉在 100 上永远关不掉。
+  // 真拿它开口/去做过之后大幅抵掉张力（relief +40）；张力归零或放置超过 3 天就自然结束，
+  // 不能只加一点 relief、让张力钉在上限永远关不掉。
   function fulfill(id, now = Date.now()) {
     return life.update((s) => {
       const w = (s.wishes || []).find((x) => x && x.id === id && x.status === 'open')

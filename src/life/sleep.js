@@ -1,8 +1,6 @@
-// life/sleep.js — 睡眠的硬状态 + 梦（#18 #24 #25）。
+// life/sleep.js — 睡眠的硬状态 + 梦。
 //
-// 以前 inQuiet(now) 只是个参考值，注释写「最终醒没醒由 AI 判断」——
-// 于是她睡着也能主动开口说话，面板只看钟点、不看实际在干嘛。
-// 这里把睡眠变成 state.json 里的硬状态（跨进程可见）：
+// 睡眠是 state.json 里的硬状态（跨进程可见）：
 //   awake      醒着
 //   sleeping   睡着（静默期内，主动开口被门禁拦住）
 //   drowsy     被叫醒后的「暂时醒着」窗口（wakeUntil 到期自动回睡）
@@ -13,7 +11,7 @@
 //   · 第一次窗口做了 → 第二次窗口就不做了；
 //   · 第一次窗口没做成（进程不在/错过）→ 顺延到第二次窗口再做。
 //
-// 梦不是随机编故事，是「离线重放」（设计见 梦境系统设计.md）：
+// 梦不是随机编故事，是「离线重放」：
 //   认领梦的那一刻在锁里抽好 3~5 条素材（执念 / 最近 24h 情绪最重的事件 / 7~45 天前的旧事），
 //   素材 id 和描述写进 state.sleep.dreamCore，多进程抽到的是同一批；
 //   模型只负责用错位、跳跃的方式重讲，输出 mood(good/bad/weird)、wake、title 和正文；
@@ -54,8 +52,8 @@ function extractJson(raw) {
   try { return JSON.parse(s.slice(start, end + 1)) } catch { return null }
 }
 
-// 噩梦意象：判定不交给模型自由发挥，mood=bad 且正文出现这些意象也算噩梦（梦境系统设计 §4）。
-const NIGHTMARE_IMAGERY = /坠落|掉下|追赶|被追|逃跑|失去|丢了|找不到|黑|血|死|沉|淹|窒息|崩塌/
+// 噩梦意象：判定不交给模型自由发挥，mood=bad 且正文出现这些意象也算噩梦。
+const NIGHTMARE_IMAGERY = /坠落|掉下|追赶|被追|逃跑|失去|丢了|找不到|黑暗|漆黑|血|死|沉|淹|窒息|崩塌/
 
 export function createSleep({ life, chemistry, dsh, getConfig, log = console, memory = () => null, drive = () => null, notify = async () => {}, writeDiary = async () => {} }) {
   // 当前有效状态：state + 钟点合在一起判；tick 没跑到时也不至于卡死在 sleeping。
@@ -87,7 +85,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
 
   async function wake(now = Date.now(), kind = 'morning') {
     const wakeUntil = kind === 'nightmare' ? now + NIGHTMARE_WINDOW_MS : (kind === 'called' || kind === 'alarm') ? now + WAKE_WINDOW_MS : 0
-    // 「被叫醒」不是真醒：她是「暂时醒着」（drowsy），聊完还会自己回睡（#25）。
+    // 「被叫醒」不是真醒：她是「暂时醒着」（drowsy），聊完还会自己回睡。
     const nextState = kind === 'nightmare' ? 'dream_wake' : (kind === 'called' || kind === 'alarm') ? 'drowsy' : 'awake'
     await life.update((st) => {
       st.sleep = {
@@ -113,13 +111,14 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
 
   async function backToSleep(now = Date.now()) {
     await life.update((st) => {
-      st.sleep = { ...st.sleep, state: 'sleeping', since: now, wakeUntil: 0, attempts: 0, lastAttemptAt: 0, lastActivityAt: 0 }
+      // 回睡 = 新的一段睡眠：清空梦状态，才能重新排梦；残留梦核不该被 state() 当有效梦核上报。
+      st.sleep = { ...st.sleep, state: 'sleeping', since: now, sleepStart: now, wakeUntil: 0, attempts: 0, lastAttemptAt: 0, lastActivityAt: 0, dreamed: { one: false, two: false }, dreamClaims: {}, dreamSlot: '', dreamAt: 0, dreamCore: null }
       return st
     })
     return { state: 'sleeping' }
   }
 
-  // 睡着时被找：#25 第一句不搭理，第二句（10 分钟内）才懵懂回一句。
+  // 睡着时被找：第一声不搭理，10 分钟内再来第二声才懵懂回一句。
   async function noteInbound(now = Date.now(), { chatId = '', level = 'social' } = {}) {
     const ph = phase(now)
     if (ph !== 'sleeping') return { action: 'normal' }
@@ -140,7 +139,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
     }
   }
 
-  // 回复完不再立刻回睡：只记一下「最近还有往来」，由 tick 在最后一次往来 10 分钟后收窗口（#27）。
+  // 回复完不立刻回睡：只记「最近还有往来」，由 tick 在最后一次往来 10 分钟后收窗口。
   async function afterReply(now = Date.now()) {
     const s = life.load()
     const stateName = s.sleep.state
@@ -269,7 +268,9 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
     const mood = moodRaw.startsWith('good') ? 'good' : moodRaw.startsWith('bad') ? 'bad' : 'weird'
     const title = String(head?.title || '').slice(0, 20)
     const about = String(head?.about || '').slice(0, 40)
-    const wakeFlag = head?.wake === true
+    // 模型偶尔把 wake 写成字符串 "true"/"yes"/"1"，统一判定，别让落库 mood:'bad' 和惊醒行为不一致。
+    const wakeRaw = head?.wake
+    const wakeFlag = wakeRaw === true || (typeof wakeRaw === 'string' && ['true', 'yes', '1'].includes(wakeRaw.trim().toLowerCase()))
     if (!head || body.length < 10) {
       log.warn('梦的格式不对，整条丢弃（不写脏数据）')
       await markProgress(mood, title)
@@ -303,7 +304,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
       log.warn('梦后调激素失败：' + (error?.message || error))
     }
 
-    // 7 天内连续 3 次噩梦 → 一条软事实，交给审计复审（不写成硬事实）。
+    // 7 天内连续 3 次噩梦 → 记一条低置信软事实，不写成硬事实。
     if (nightmare) {
       try {
         const week = 7 * 86400_000
@@ -320,7 +321,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
     let wakePath = ''
     if (nightmare) {
       await wake(now, 'nightmare')
-      // 设计文档只写了 50/50（#8）：不按冷落插队，别让验收时把随机行为误当成设计。
+      // 设计文档定为 50/50，不按冷落程度加权。
       const chooseDiary = Math.random() < 0.5
       if (chooseDiary) {
         wakePath = 'diary'
@@ -338,8 +339,8 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
         } catch (error) {
           log.warn('噩梦后主动找人失败：' + (error?.message || error))
         }
-        // #4：找人这条路没有兜底——fire 返回 false（睡着/配置关着/发送失败）时，
-        // 既不写日记也不回睡，她会卡在 dream_wake 二十分钟。没说出话就改成默默写日记再睡。
+        // 找人这条路没有兜底：fire 返回 false（睡着/配置关着/发送失败）时会卡在 dream_wake，
+        // 没说出话就改成默默写日记再睡。
         if (!spoke) {
           wakePath = 'diary-fallback'
           try {
@@ -355,7 +356,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
     return { ok: true, stage, mood, title, nightmare, wakePath, episodeId, dream: body }
   }
 
-  // 计划是纯读：tick 每分钟都跑，定好计划之后绝不能再每分钟写一次 state.json（顺带修 #28）。
+  // 计划是纯读：tick 每分钟都跑，定好计划后不能再每分钟写一次 state.json。
   function dreamPlanOf(st, now) {
     const sl = st.sleep
     if (!sl || sl.state !== 'sleeping') return null
@@ -412,8 +413,7 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
       return { woke: true }
     }
 
-    // 「暂时醒着」的收尾：噩梦吓醒有 20 分钟硬上限；被叫醒/闹钟则是「最后一次往来之后再过 10 分钟」
-    // 才回睡（#27：回一句就秒睡不对，窗口里有来有往就不收）。
+    // 「暂时醒着」的收尾：噩梦吓醒有 20 分钟硬上限；被叫醒/闹钟是最后一次往来再过 10 分钟才回睡。
     if (sl.state === 'drowsy' || sl.state === 'dream_wake') {
       const lastActivityAt = Number(sl.lastActivityAt) || 0
       const lingerUntil = lastActivityAt ? lastActivityAt + WAKE_LINGER_MS : 0
@@ -457,7 +457,8 @@ export function createSleep({ life, chemistry, dsh, getConfig, log = console, me
     const core = await life.update((st) => {
       const c = { ...(st.sleep.dreamClaims || {}) }
       if ((st.sleep.dreamed || {})[plan.slot]) return null
-      if (now - (Number(c[plan.slot]) || 0) < DREAM_CLAIM_MS) return null
+      const claimedAge = now - (Number(c[plan.slot]) || 0)
+      if (claimedAge >= 0 && claimedAge < DREAM_CLAIM_MS) return null
       c[plan.slot] = now
       const picked = pickDreamMaterials(st, now)
       st.sleep = { ...st.sleep, dreamClaims: c, dreamCore: picked }

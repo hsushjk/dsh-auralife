@@ -1,12 +1,10 @@
-// web/routes/debug.js — 每模块破坏性 debug 接口（DESIGN-modular.md §8）。
-//
-// 需求 9：虽然用户不能干预生命和记忆，但每个模块要留破坏性测试 API（可改聊天记录/记忆/生命状态），
-// 用于测试、验收、开发调试。全部 requireOwner，全部记日志（log.warn），响应带 ok + 做了什么。
+// 每模块破坏性 debug 接口：用户不能干预生命和记忆，
+// 各模块保留破坏性测试 API（可改聊天记录/记忆/生命状态）供测试、验收、开发调试。
+// 全部 requireOwner，全部 log.warn，响应带 ok + 做了什么。
 //
 // 协议：POST /api/debug  body: { module, action, ...args }
 //   memory: clear（清空全部）/ seed（注入事实）/ forget（id 打墓碑）/ consolidate（调模型）/ replay（调模型）/ list
 //   chemistry: set（dopamine/cortisol/serotonin 绝对值）/ reset / event（delta 增量）
-//   chemistry: set（level 绝对值）/ reset
 //   wishes: add / resolve（id 或 text 模糊）/ clear
 //   self: reset（清自我认知）/ set（field+entries）
 //   identity: set（name/ownerName/body，模拟 Ta 改人格）/ reset（清空覆盖回出厂种子）
@@ -34,15 +32,14 @@ export function register(router, ctx) {
     const { hub, chemistry, wishes, life, self, memory, alarm } = ctx.deps || {}
     const done = (extra = {}) => json(res, { ok: true, module: mod, action, ...extra })
     const bad = (reason) => json(res, { ok: false, reason: String(reason) })
-    // 直改 state 的通用工具（chemistry 落盘 state.json）； 走锁内 RMW（锁是异步的，必须 await）
+    // 直改 state 的通用工具（chemistry 落盘 state.json）：走锁内 RMW，锁是异步的，必须 await
     const patchState = (fn) => life.update((s) => fn(s))
 
     try {
-      // ——— memory ———
       if (mod === 'memory') {
         if (action === 'clear') {
           const before = memory.stats()
-          // #9：清空也要和 consolidate/replay 互斥；否则对方手里那批随后照写，清完立刻长回来一半。
+          // 清空要与 consolidate/replay 互斥：否则对方手里那批随后照写，清完立刻长回来一半。
           const files = await lockAndRun('memory-tick', () => (
             memory.store.clear('facts') + memory.store.clear('episodes') + memory.store.clear('edges')
           ), { staleMs: 15000, timeoutMs: 10000 })
@@ -87,7 +84,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— chemistry ———
       if (mod === 'chemistry') {
         if (action === 'set') {
           await patchState((s) => {
@@ -111,7 +107,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— wishes ———
       if (mod === 'wishes') {
         if (action === 'list') {
           // 调试台补列举（前端展示 id/tension，配合 resolve/clear 用）
@@ -139,7 +134,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— self ———
       if (mod === 'self') {
         if (action === 'list') {
           // 调试台补列举（三层现状 + 更新时间，配合 remove 用）
@@ -180,7 +174,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— identity（模拟 Ta 改人格）———
       if (mod === 'identity') {
         if (action === 'set') {
           const id = await life.setIdentity({ name: b.name, ownerName: b.ownerName, body: b.body })
@@ -194,7 +187,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— alarm ———
       if (mod === 'alarm') {
         if (action === 'list') {
           // 调试台补列举（含已响过的，配合 cancel/clear 用）
@@ -221,7 +213,6 @@ export function register(router, ctx) {
         }
       }
 
-      // ——— chat ———
       if (mod === 'chat') {
         const chatId = String(b.chatId || OWNER_ID)
         if (action === 'prune') {

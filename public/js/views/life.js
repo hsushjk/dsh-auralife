@@ -1,9 +1,6 @@
 import { esc, fmtDay, fmtClock } from '../format.js'
 
 // 生命视图：一条命的一等公民仪表盘。
-// 子 tab：总览 / 闹钟 / 内分泌 / 身体 / 执念 / 人格 / 器官。
-// 数据源：/api/life（chemistry/wishes/self/pressure/memory/drive/alarms/context），
-//         /api/wishes、/api/memory/self、/api/organs 做读写。
 
 const TABS = [
   ['overview', '总览'],
@@ -43,8 +40,7 @@ const SELF_FIELD = { traits: '性格', values: '看重', boundaries: '底线' }
 export function createLifeView(ctx) {
   const { $, $$, api, isOwner, toast, paneShell, getCfg, goto, refresh, refreshAvatar, BASE } = ctx
   let tab = 'overview'
-  // 实时刷新：切视图/切子 tab 每次都重新拉数据（无条件重绘）；停在总览/器官页时每 8 秒轮询，
-  // Ta 长出新器官立刻出现，不用重启 DSH。
+  // 停在总览/器官页时每 8 秒轮询，Ta 长出新器官立刻出现，不用重启。
   let pollTimer = null
 
   function renderLife(main) {
@@ -62,7 +58,6 @@ export function createLifeView(ctx) {
       loadLife()
     }
     loadLife()
-    // 轮询：Ta 在后台长出新器官时，总览/器官页自动出现，不需要重启。
     clearInterval(pollTimer)
     pollTimer = setInterval(() => {
       const b = $('#pane-body')
@@ -105,7 +100,6 @@ export function createLifeView(ctx) {
 
     const card = (t, v, sub) => '<div class="ov-card"><div class="ov-t">' + t + '</div><div class="ov-v">' + v +
       (sub ? ' <span class="muted" style="font-size:12px">' + sub + '</span>' : '') + '</div></div>'
-    // 内分泌：三行竖排、无粗体
     const chemCard = '<div class="ov-card"><div class="ov-t">内分泌</div><div class="chem-lines">' +
       '<div class="ov-row"><span>多巴胺</span><span>' + fx(chem.dopamine ?? 50) + '</span></div>' +
       '<div class="ov-row"><span>皮质醇</span><span>' + fx(chem.cortisol ?? 20) + '</span></div>' +
@@ -139,7 +133,7 @@ export function createLifeView(ctx) {
     const fired = all.filter((a) => a.fired)
     const row = (a, gray) => '<div class="ov-row"><span' + (gray ? ' class="muted"' : '') + '>' + fmtDay(a.at) + ' ' + fmtClock(a.at) + '</span><span>' +
       esc(String(a.reason || '').slice(0, 60)) + (gray ? ' <span class="muted">（已响过）</span>' : '') + '</span></div>'
-    // 不写「还没响」「已经响过」两截标题，一列到底，已响的灰字标出来就行。
+    // 闹钟不分「未响/已响」两截，一列到底，已响的用灰字标出。
     body.innerHTML =
       '<div class="section"><div class="body ov-rows">' +
       (pending.length ? pending.map((a) => row(a, false)).join('') : '<div class="ov-row"><span>Ta 还没给自己设闹钟</span></div>') +
@@ -150,7 +144,7 @@ export function createLifeView(ctx) {
   // ---------- 内分泌 ----------
   function renderChemistry(body, r) {
     const chem = r.chemistry || {}
-    // 数值区：只给数值（基线/半衰期/说明合并到「会推它的事」）
+    // 数值区只放数值；基线/半衰期/说明集中在「会推它的事」一节。
     const rows = Object.keys(CHEM_META).map((k) => {
       const m = CHEM_META[k]
       const v = chem[k] ?? m.baseline
@@ -172,10 +166,7 @@ export function createLifeView(ctx) {
     }).join('')
     body.innerHTML =
       '<div class="section"><h3>内分泌</h3><div class="body">' + rows + '</div></div>' +
-      '<div class="section"><h3>会推它的事</h3><div class="body">' + chemNotes +
-      '<div class="muted" style="font-size:12px">' +
-      'Ta 也可以自己调：Ta 有「调节激素」的办法，想压一压或者提一提的时候会用。<br>' +
-      '这些都发生在 Ta 跟你相处的时候，不用手动管。</div></div></div>' +
+      '<div class="section"><h3>会推它的事</h3><div class="body">' + chemNotes + '</div></div>' +
       '<div class="section"><h3>激素变化记录</h3><div class="body">' + histRows + '</div></div>'
   }
 
@@ -226,8 +217,7 @@ export function createLifeView(ctx) {
   }
 
   // ---------- 人格 ----------
-  // 人格 = 名字 + 对你的称呼 + 底色。出厂只是种子（setup 时定），之后完全由 Ta 接管，
-  // Ta 想怎么覆盖就怎么覆盖；这里只读，不提供任何修改入口（需求 5）。
+  // 人格 = 名字 + 对你的称呼 + 底色。出厂只是种子，之后完全由 Ta 接管；这里只读，不提供修改入口。
   async function renderPersona(body, r) {
     const persona = r.persona || null
     const self = r.self || { version: 0, traits: [], values: [], boundaries: [] }
@@ -251,7 +241,7 @@ export function createLifeView(ctx) {
       ? 'Ta 自己改的 · ' + fmtDay(identity.updatedAt)
       : 'Ta 还没改过人格（出厂种子在用）'
     const selfUpd = (self.updatedAt) ? '上次长出新认识：' + fmtDay(self.updatedAt) : '还没长出新认识'
-    // 形象（头像）后续不能手动换——只有 Ta 自己能换（web_set_avatar）。这里只展示。
+    // 头像只能由 Ta 自己换（web_set_avatar），这里只展示。
     const avat = '<div class="ov-row"><span>头像</span><span style="display:flex;align-items:center;gap:8px">' +
       '<img id="p-avatar" src="' + (BASE || '') + '/api/avatar?ts=' + Date.now() + '" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;background:#eee" onerror="this.src=\'' + (BASE || '') + '/icon.svg\'" />' +
       '</span></div>'
@@ -335,7 +325,7 @@ export function createLifeView(ctx) {
           else vals[s.key] = String(el.value).slice(0, 200)
         }
         const pr = await api('/api/organs/settings', { method: 'POST', body: { org: id, values: vals } })
-        toast(pr.ok ? '存好了' : (pr.reason || '没存上'), pr.ok ? '' : 'err')
+        toast(pr.ok ? '已保存' : (pr.reason || '保存失败'), pr.ok ? '' : 'err')
       }
     }
   }

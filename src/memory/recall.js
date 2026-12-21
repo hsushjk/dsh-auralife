@@ -1,15 +1,15 @@
 // memory/recall.js — 记忆 v2 的召回（读取）层。
 //
-// 管线（DESIGN-life.md §5.3）：
+// 管线：
 //   线索包（心情快照 + 近 3 轮 + 实体 + 时段）
 //     → 粗召回（BM25 兜底 + 冷门补位）
 //     → 情绪锚点重排（当前心情接近编码时心情的事实优先）
 //     → MMR 去重（别全是一个话题）
-//     → 预算裁剪（3000 字硬顶 + 10% 意外位）
+//     → 预算裁剪（maxContextChars，默认 1500 字）
 //     → 四档注入（[硬档]/[印象]/[事件]/[模糊] + 第N天·信度 + 使用规则）
 //
-// 与旧 memory.js 的 search/contextFor 不同：这里只读 mem store（facts/episodes），
-// 不含 profiles/insights/styles（那些是「人格/相处经验」，Slice 4 另管）。
+// 只读 mem store（facts/episodes），不碰 features/ 的人格模块；
+// profiles/insights/styles 等人格数据归 personality 侧，不在记忆管线里。
 import { containment, normalizeText, similarity, tokenize } from './similar.js'
 import { numOr } from '../core/store.js'
 
@@ -20,7 +20,7 @@ const HOUR_LABEL = (h) => {
   return '晚上'
 }
 
-// 本地 whenText（不依赖 features/memory.js，那个将来退休）
+// 本地 whenText，不依赖 features/memory.js。
 export function whenText(at, now = Date.now()) {
   if (!at) return ''
   const d = new Date(at)
@@ -36,8 +36,7 @@ export function whenText(at, now = Date.now()) {
   return `${d.getFullYear()}-${md}`
 }
 
-// 间隔重复的记忆强度：被回忆越多（hitDays）越强、越难忘。
-// 与旧 retention 同形，但把 importance 换成 conf（来源可信度）。
+// 间隔重复的记忆强度：被回忆越多（hitDays）越强、越难忘；importance 换成 conf（来源可信度）。
 export function recallability(f, now = Date.now()) {
   const last = Math.max(f.t0 || 0, f.lastHit || 0)
   const days = Math.max(0, (now - last) / 86400_000)
@@ -46,10 +45,9 @@ export function recallability(f, now = Date.now()) {
   return Math.exp(-days / tau)
 }
 
-// 应激注意力倾斜（移植自 digital-life-core 的 attentionOf/attentionWeights）：
-// 皮质醇在 CALM(40) ~ STRESS(80) 之间线性插值——危机类(硬档 archived)权重 1→3、
-// 日常类权重 1→0.1。平时(<40)注意力正常；极度应激(≥80)注意力高度收窄到要紧的事。
-// 皮质醇是慢变量，用它做连续插值比「心情<35 一刀切」平滑（心情一句话就能跳变）。
+// 应激注意力倾斜：皮质醇在 CALM(40) ~ STRESS(80) 之间线性插值——危机类(硬档 archived)
+// 权重 1→3、日常类权重 1→0.1。平时(<40)注意力正常；极度应激(≥80)注意力高度收窄到要紧的事。
+// 皮质醇是慢变量，连续插值比「心情<35 一刀切」平滑（心情一句话就能跳变）。
 export function attentionMultiplier(cortisol, archived) {
   if (cortisol == null || !Number.isFinite(cortisol)) return 1
   const CALM = 40
@@ -60,8 +58,9 @@ export function attentionMultiplier(cortisol, archived) {
 
 export function createRecall({ store, getConfig, log = console }) {
   const cfg = () => getConfig().memory || {}
+  const contextBudget = () => Number(cfg().maxContextChars) || 1500
 
-  // 1) 线索包：把 query 和环境揉成检索用的信号
+  // 1) 线索包：把 query 和环境揉成检索信号
   function buildCue(query, ctx = {}) {
     const now = ctx.now || Date.now()
     const about = ctx.about ? String(ctx.about) : ''
@@ -69,7 +68,7 @@ export function createRecall({ store, getConfig, log = console }) {
     return {
       query: String(query || ''),
       about,
-      // 检索要带当前聊天：事件注入不能把客人那边的事串进主人提示（#12）。
+      // 检索要带当前聊天：事件注入不能把客人那边的事串进主人提示。
       chatId: String(ctx.chatId || ''),
       mood: Number.isFinite(ctx.mood) ? Number(ctx.mood) : null,
       cortisol: Number.isFinite(ctx.cortisol) ? Number(ctx.cortisol) : null,
@@ -162,8 +161,8 @@ export function createRecall({ store, getConfig, log = console }) {
     return picked
   }
 
-  // 4b) 近似删重：MMR 只是给相似项降权、不删，同一件事换个说法仍可能一起挤进提示（#16）。
-  //     这里在最后按正文相似度删一遍，保留分高的那条；阈值比判重松一档（注入宁少勿重，#3）。
+  // 4b) 近似删重：MMR 只是给相似项降权、不删，同一件事换个说法仍可能一起挤进提示。
+  //     在最后按正文相似度删一遍，保留分高的那条；阈值比判重松一档（注入宁少勿重）。
   function dedupePicked(picked) {
     const out = []
     for (const x of picked) {
@@ -178,7 +177,6 @@ export function createRecall({ store, getConfig, log = console }) {
   }
 
   // 4c) 联想扩散：顺着 edges 把已命中事实的邻居也拉进来一点（「顺着想起」）。
-  // edges 以前只写不读，联想等于空转（#16）。
   function assocExpand(scored, cue, { limit = 6 } = {}) {
     if (!scored.length) return scored
     const factsById = new Map(visibleFacts(store.currentFacts(), cue.chatId).map((f) => [f.id, f]))
@@ -211,13 +209,12 @@ export function createRecall({ store, getConfig, log = console }) {
     return out.slice(0, Math.max(limit * 3, 12))
   }
 
-  // 5) 预算裁剪 + 四档格式化
-  // #3：注入预算收紧（默认 1800 字）+ 条数上限（默认 5 条），别一轮就把整批记忆塞进提示。
+  // 5) 预算裁剪 + 四档格式化：默认 1500 字、3 条，避免一轮把整批记忆塞进提示。
   function format(scored, cue) {
     const lines = []
     const used = new Set()
     let chars = 0
-    const budget = Number(cfg().maxContextChars) || 1500
+    const budget = contextBudget()
     const factCap = Math.max(1, Number(cfg().recallFactLimit) || 3)
     const now = cue.now
 
@@ -242,7 +239,7 @@ export function createRecall({ store, getConfig, log = console }) {
     }
 
     // 事件：挑 1 条和当前对话相关的事件。优先同一聊天，其次无 chatId 的全局事件；
-    // 以前永远取全局最近一条，客人聊的事也会塞进主人提示（#12）。
+    // 不能永远取全局最近一条，客人聊的事会串进主人提示。
     const recallChat = cue.chatId || ''
     const eps = store.episodes().filter((e) => e.summary)
     const chatEps = recallChat ? eps.filter((e) => e.chatId === recallChat) : []
@@ -256,7 +253,7 @@ export function createRecall({ store, getConfig, log = console }) {
     return { lines, chars }
   }
 
-  // 6a) 梦的定向召回（#11）：「梦见过 X 吗」不能只靠联想扩散，直接翻 kind='dream' 的 episode。
+  // 6a) 梦的定向召回：「梦见过 X 吗」不能只靠联想扩散，直接翻 kind='dream' 的 episode。
   //     只在问句带「梦」时触发，平时不占注入预算。
   function dreamLines(cue) {
     const q = String(cue.query || '')
@@ -272,7 +269,7 @@ export function createRecall({ store, getConfig, log = console }) {
       const strong = key && s.includes(key)
       let shared = 0
       for (const t of tokenize(s)) if (toks.has(t)) shared++
-      // 至少要有「关键词整体命中」或「两个以上实词重合」才算相关，别让「梦见」这个词本身把不相干的梦都拉进来。
+      // 至少要有「关键词整体命中」或「两个以上实词重合」才算相关，否则「梦见」二字会把不相干的梦都拉进来。
       if (!strong && shared < 2) continue
       const hit = (strong ? 0.6 : 0) + Math.min(0.3, shared * 0.06)
       if (hit > 0.05) scored.push({ e, s: hit })
@@ -281,19 +278,19 @@ export function createRecall({ store, getConfig, log = console }) {
     return scored.slice(0, 2).map(({ e }) => `[梦] [${whenText(e.t1, cue.now)}] ${String(e.summary).slice(0, 120)}`)
   }
 
-  // 6) 忽然想起：不是每轮把记忆整批塞进提示（#17），而是某个时刻自己冒出一件旧事。
+  // 6) 忽然想起：不是每轮把记忆整批塞进提示，而是某个时刻自己冒出一件旧事。
   // chatId 过滤：客人那边的事不会忽然想起到主人这边；同一句 12 小时内不重复被想起。
   const SPONTANEOUS_COOLDOWN_MS = 12 * 3600_000
   function spontaneous(now = Date.now(), { chatId = '' } = {}) {
     const cid = String(chatId || '')
     const fs = store.currentFacts().filter((f) => !f.archived && (!cid || !f.chatId || f.chatId === cid))
     const fresh = fs.filter((f) => now - (Number(f.lastSpokenAt) || 0) >= SPONTANEOUS_COOLDOWN_MS)
-    // 全都刚想起过时退一步：至少隔 1 小时；还不行就这次不想起（宁可没有，也别同一句连着冒）。
+    // 全都刚想起过时退一步：至少隔 1 小时；仍不满足则这次不想起（避免同一句连着冒）。
     const pool = fresh.length ? fresh : fs.filter((f) => now - (Number(f.lastSpokenAt) || 0) >= 3600_000)
     if (!pool.length) return null
     const recent = pool.length > 40 ? pool.slice(-40) : pool
     // 优先挑命中过、更「熟」的记忆，但保留随机性。
-    const weighted = recent.flatMap((f) => Array(Math.min(4, 1 + Math.floor(Number(f.hits) || 0))).fill(f))
+    const weighted = recent.flatMap((f) => Array(Math.max(1, Math.min(4, 1 + Math.floor(Number(f.hits) || 0)))).fill(f))
     const f = weighted[Math.floor(Math.random() * weighted.length)]
     const days = Math.max(0, Math.round((now - (f.t0 || now)) / 86400_000))
     return {
@@ -301,7 +298,7 @@ export function createRecall({ store, getConfig, log = console }) {
       text: f.text,
       fact: f,
       days,
-      // #14b：别在这里就 markSpoken——被模型回成 [沉默]/发送失败时，12 小时冷却白耗。
+      // 不在这里就 markSpoken：被模型回成沉默/发送失败时，12 小时冷却会白耗；
       // 由调用方在真正说出口（或真的注入了这一轮）之后再调 mark()。
       mark: () => store.markSpoken(f.id, now).catch((error) => log.warn('记忆想起标记写失败：' + (error?.message || error))),
       line: `你忽然想起：${f.text}${days ? `（${days} 天前的事）` : ''}`,
@@ -326,7 +323,7 @@ export function createRecall({ store, getConfig, log = console }) {
     const limit = Number(ctx.limit) || Number(cfg().recallCount) || 6
     const aboutSet = cue.about ? new Set([cue.about]) : new Set()
     const bm = bm25(fs, cue, { aboutSet, limit })
-    // #3（结构性）：没有真正命中就不塞记忆。about 是「聊天对象」（主人是常量），
+    // 没有真正命中就不塞记忆。about 是「聊天对象」（主人是常量），
     // 不能只因为「关于主人」就把一批事实塞进去——那正是「整批塞」的来源。
     // 只有 query 的词真的命中了某条事实（bm25 > 0），才进入召回管线。
     const hasHit = bm.some((x) => (x.bm25 || 0) > 0)
@@ -337,8 +334,7 @@ export function createRecall({ store, getConfig, log = console }) {
     scored.sort((a, b) => b.score - a.score)
     const picked = dedupePicked(mmr(scored, { k: limit }))
 
-    // 成功回忆加固（DESIGN §5.3「成功回忆 S*=1.8」的落地）：
-    // 被挑中的事实 hitDays++ → strength 上升 → 更难遗忘。
+    // 成功回忆加固：被挑中的事实 hitDays++ → strength 上升 → 更难遗忘。
     // 每个事实每天至多 bump 一次，避免每条消息都写盘。
     for (const x of picked) {
       const f = x.f
@@ -347,10 +343,11 @@ export function createRecall({ store, getConfig, log = console }) {
     }
 
     const { lines, chars } = format(picked, cue)
-    // 梦的定向召回补在事实后面：不占事实条数，但受同一总预算约束（#11/#3）。
+    // 梦的定向召回补在事实后面：不占事实条数，但受同一总预算约束。
     let totalChars = chars
+    const dreamBudget = contextBudget()
     for (const line of dream) {
-      if (totalChars + line.length > 1800) break
+      if (totalChars + line.length > dreamBudget) break
       lines.push(line)
       totalChars += line.length
     }

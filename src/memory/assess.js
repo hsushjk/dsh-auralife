@@ -1,16 +1,14 @@
-// memory/assess.js — 认知验证闭环（移植自 InquisiMind 的 _assess_session_cognition）。
+// memory/assess.js — 认知审计（事实过时检测）。
 //
-// InquisiMind 在 session 结束跑 meta-review，判断「召回的每条记忆这轮帮没帮上忙」：
-//   positive → verified（强化）；negative → falsified（质疑）。
-// auralife 已有「隐式 verified」= 召回命中 bumpHit，「显式 falsified」= 用户纠正 supersede。
-// 这里补的是「主动审计」：凌晨重放时，用 LLM 扫一遍「中等可信、有点旧」的事实，
+// 已有的隐式反馈：召回命中 bumpHit = verified（强化），用户纠正 supersede = falsified（质疑）。
+// 这里补「主动审计」：重放时用 LLM 扫一遍「中等可信、有点旧」的事实，
 // 拿最近的事件摘要当证据，把已经过时/被推翻的自动打墓碑（可逆，不真删）——
 // 兜底 encode 漏掉的 supersede（主人某句话隐含推翻旧事实，但编码时 LLM 没识别出 op=update）。
 import { askModel } from '../core/llm.js'
 import { numOr } from '../core/store.js'
 import { isStateful } from './similar.js'
 
-const AUDIT_COOLDOWN_STATE_MS = 2 * 86400_000 // 状态型事实最多每 2 天审一次（别再天天烧审计模型）
+const AUDIT_COOLDOWN_STATE_MS = 2 * 86400_000 // 状态型事实最多每 2 天审一次，控制审计模型开销
 const AUDIT_COOLDOWN_FACT_MS = 7 * 86400_000 // 一般事实 7 天内审过就不再排进来
 
 function extractJson(raw) {
@@ -25,14 +23,13 @@ function extractJson(raw) {
 export function createAssess({ dsh, getConfig, store, log = console }) {
   async function auditFacts(now = Date.now()) {
     const candidates = store.currentFacts().filter((f) => {
-      // 状态型事实（bug 在不在、版本多少、某功能开没开）会被现实事件推翻：
-      // 它们记下来往往是硬档 0.9，以前从出生就没资格被复审，「修好了」也永远挂着（#15）。
+      // 状态型事实（bug 在不在、版本多少、某功能开没开）会被现实推翻，硬档也要保留复审资格。
       const stateful = f.kind === 'state' || isStateful(f.text)
       if (f.archived && !stateful) return false // 承诺/底线/雷点这类硬档不审
       const conf = numOr(f.conf, 0.5)
       if (conf < 0.3) return false
       if (!stateful && conf >= 0.8) return false // 高可信的偏好事实不值得反复审
-      // 审计冷却：状态型 2 天一次、普通事实 7 天一次，避免同一批事实反复占审计预算（复查 #8）。
+      // 审计冷却：状态型 2 天一次、普通事实 7 天一次，避免同一批事实反复占审计预算。
       const sinceAudit = now - numOr(f.lastAuditAt, 0)
       if (f.lastAuditAt && sinceAudit < (stateful ? AUDIT_COOLDOWN_STATE_MS : AUDIT_COOLDOWN_FACT_MS)) return false
       const age = (now - Math.max(f.t0 || 0, f.lastHit || 0)) / 86400_000

@@ -141,8 +141,10 @@ button:disabled { opacity: .55; cursor: default; }
 .persona-opt.new { border-style: dashed; background: transparent; }
 .persona-opt.new.on { border-style: solid; background: var(--panel2); }
 .w-persona-new { margin: 10px 0 2px; }
-.w-persona-new .w-field { align-items: flex-start; }
-.w-persona-new .w-field .w-label { padding-top: 7px; }
+.w-persona-new .w-field { display: block; }
+.w-persona-new .w-field .w-label { display: block; margin-bottom: 6px; }
+.w-persona-new .w-field input,
+.w-persona-new .w-field textarea { width: 100%; box-sizing: border-box; }
 .w-persona-new textarea { min-height: 84px; }
 .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
 .app { display: flex; height: 100%; }
@@ -416,6 +418,11 @@ input[type="range"] { flex: 1; max-width: 260px; accent-color: var(--accent); }
 .mem-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
 .mem-tabs button { padding: 4px 10px; font-size: 12.5px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel2); color: var(--muted); }
 .mem-tabs button.on { color: var(--text); border-color: var(--accent); }
+.decay-h { margin: 16px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.decay-bar { height: 6px; margin-top: 6px; border-radius: 999px; background: var(--line2); overflow: hidden; }
+.decay-fill { height: 100%; border-radius: 999px; background: var(--accent); opacity: .9; }
+.decay-fill.mid { opacity: .55; }
+.decay-fill.low { background: #d08770; opacity: .8; }
 .mem-sheet { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 14px; }
 .mem-row { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--line2); }
 .mem-row .mem-text { flex: 1; }
@@ -549,8 +556,10 @@ body[data-wall] .msg.me .bubble { background: var(--bubble-me); }
 .mini-bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 
 /* 小确认弹层 */
-.mini-confirm { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 90; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 30px rgba(0,0,0,.25); padding: 14px 16px; max-width: 340px; }
+.mini-confirm { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 90; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 30px rgba(0,0,0,.25); padding: 14px 16px; max-width: 380px; }
 .mini-confirm .mc-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.mini-confirm .mc-title { font-weight: 600; font-size: 14px; }
+.mini-confirm .mc-reasons { margin: 10px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
 
 /* 文件消息芯片 */
 .file-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; margin: 2px 0; background: var(--panel2); font-size: 13px; }
