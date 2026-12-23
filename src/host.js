@@ -459,8 +459,7 @@ export function apply(ctx) {
   }, '冷落检测'), 60_000), 'auralife: 冷落检测')
   ctx.effect(() => ctx.interval(safe(() => organHost.tickAll(), '自举器官心跳'), 60_000), 'auralife: 自举器官心跳')
   ctx.effect(() => ctx.interval(safe(() => hub.cleanupVoice(), '语音条清理'), 60 * 60_000), 'auralife: 语音条清理')
-  // 云公告：15 分钟拉一次（fetch 内部镜像优先直连兜底；开关关掉时 tick 直接返回，不发任何请求）。
-  ctx.effect(() => ctx.interval(safe(whenReady(() => announcement.tick()), '云公告'), 15 * 60_000), 'auralife: 云公告')
+  // 云公告：没有定时器——三端打开页面/连上流时经 GET api/announcement 触发服务端拉取（60s 缓存节流）。
 
   // 宿主信息（「关于」页展示 DSH 版本 / 操作系统）
   const hostInfo = () => {

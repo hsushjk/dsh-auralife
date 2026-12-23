@@ -159,6 +159,21 @@ test('同进程并发 tick 去重：复用同一次拉取；结束后再调才�
   assert.equal(hits.length, 2)
 })
 
+test('tick 带 maxAgeMs：上次拉取成功且未过期时不回源；失败过的缓存不作数', async () => {
+  const { svc } = makeService()
+  await svc.tick()
+  const n = hits.length
+  assert.deepEqual(await svc.tick({ maxAgeMs: 60_000 }), { ok: true, changed: false, cached: true })
+  assert.equal(hits.length, n)
+  failDirect = 503
+  assert.equal((await svc.tick()).ok, false)
+  const m = hits.length
+  const r3 = await svc.tick({ maxAgeMs: 60_000 })
+  assert.equal(r3.ok, false)
+  assert.equal(r3.cached, undefined)
+  assert.ok(hits.length > m)
+})
+
 test('广播回调抛错不影响拉取结果', async () => {
   const { svc } = makeService({}, { emit: () => { throw new Error('socket 挂了') } })
   const r = await svc.tick()

@@ -1770,6 +1770,7 @@ function sectionAnnouncement() {
     rowInput('镜像站', 'announcement.mirror', '访问 GitHub 用的镜像（默认 ghp.kokona.org），镜像失败会自动退直连') +
     '<div class="row"><label>状态</label><div class="ctl"><span class="muted" id="ann-state">…</span></div></div>' +
     '<div class="row"><label>检查</label><div class="ctl"><button class="ghost small" id="ann-check">立即检查</button></div></div>' +
+    '<div class="row"><label>查看</label><div class="ctl"><button class="ghost small" id="ann-again">再次查看当前公告</button></div></div>' +
     '</div></div>'
 }
 
@@ -1798,15 +1799,26 @@ async function loadAnnouncementState() {
       if (r.current && r.current.fresh && r.current.announcement) showAnnouncementCard(r.current.announcement)
     } finally { btn.disabled = false }
   }
+  const again = $('#ann-again')
+  if (again) again.onclick = async () => {
+    again.disabled = true
+    try {
+      const r = await api('/api/announcement')
+      const a = r && r.announcement
+      if (a) showAnnouncementCard(a, true)
+      else toast('现在没有公告', 'err')
+    } catch {} finally { again.disabled = false }
+  }
   const r = await api('/api/announcement')
   renderAnnState(el, r && r.ok !== false ? r : null)
 }
 
-// 弹窗：同一版本本会话最多弹一次（SSE 广播和启动 GET 可能都到）。
-function showAnnouncementCard(ann) {
+// 弹窗：同一版本本会话最多弹一次（SSE 广播和启动 GET 可能都到）；
+// 设置页「再次查看」传 force 跳过本会话去重。
+function showAnnouncementCard(ann, force) {
   if (!ann || !ann.body) return
   const v = Number(ann.version) || 0
-  if (v && v <= annShownVersion) return
+  if (!force && v && v <= annShownVersion) return
   if (v) annShownVersion = v
   const ov = document.createElement('div')
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:70;display:flex;align-items:center;justify-content:center;padding:20px'

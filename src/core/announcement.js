@@ -101,8 +101,14 @@ export function createAnnouncement({ getConfig, log, emit }) {
   }
 
   // tick：拉一次。同进程并发去重（已在拉就复用同一个 promise）；多进程并发无害。
-  function tick() {
+  // 带 maxAgeMs 时先看缓存：上次拉取成功且距现在不到 maxAgeMs，就不打上游——
+  // 现在客户端一打开页面就会触发 GET，不节流的话每次刷新都要去打 GitHub。
+  function tick({ maxAgeMs = 0 } = {}) {
     if (!cfg().enabled) return Promise.resolve({ ok: false, disabled: true })
+    const st = loadState()
+    if (maxAgeMs > 0 && !st.error && Number(st.fetchedAt) > 0 && Date.now() - Number(st.fetchedAt) < maxAgeMs) {
+      return Promise.resolve({ ok: true, changed: false, cached: true })
+    }
     if (inFlight) return inFlight
     inFlight = fetchOnce().finally(() => { inFlight = null })
     return inFlight

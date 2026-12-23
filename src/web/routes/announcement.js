@@ -7,6 +7,12 @@ export function register(router, ctx) {
     const me = requireUser(req, res); if (!me) return
     const svc = announcement()
     if (!svc) return json(res, { ok: false, reason: '公告服务未加载' })
+    // 打开页面就触发一次拉取：60s 内拉过就回缓存，别让每次刷新都去打源站。
+    // 最多等 6s，等不到就先回已缓存状态；拉取继续，结果经 WS/SSE 广播给在线端。
+    await Promise.race([
+      svc.tick({ maxAgeMs: 60_000 }).catch(() => {}),
+      new Promise((done) => setTimeout(done, 6000)),
+    ])
     return json(res, svc.get())
   })
 
@@ -19,7 +25,7 @@ export function register(router, ctx) {
     return json(res, await svc.ack())
   })
 
-  // 设置页「立即检查」：不等定时器，马上拉一次。
+  // 设置页「立即检查」：无视缓存节流，强行回源拉一次。
   router.add('POST', 'api/announcement/check', async (req, res) => {
     const me = requireOwner(req, res); if (!me) return
     const svc = announcement()
