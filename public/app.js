@@ -992,6 +992,9 @@ async function connectStream() {
     } else if (ev.type === 'azone') {
       // 空间有新动静时，若正停在空间页就原地刷新
       if (currentView === 'diary') loadDiary()
+    } else if (ev.type === 'announcement') {
+      // 服务端拉到新公告时广播（fresh 才弹）；启动时的 GET /api/announcement 是另一条兜底路径。
+      if (ev.fresh && ev.announcement) showAnnouncementCard(ev.announcement)
     } else if (ev.type === 'rotate') {
       // 轮换只换会话，旧记录原地保留；提示要说明换到了新的一段，避免用户以为记录被清空。
       if (!ev.chatId || !me || String(ev.chatId) === String(me.subject)) {
@@ -1487,7 +1490,7 @@ function renderSettings(main) {
   for (const m of SETTINGS_MODULES.filter((x) => x.kind === 'life')) items.push({ id: m.id, label: m.name, html: sectionModule(m) })
   items.push({ id: '__system__', label: '系统', html: sectionSwitch('总开关', 'enabled', '关掉后 Ta 休眠：不回复、不搭话、不整理记忆；再打开会从刚才的状态继续') + sectionModel() + sectionGuests() + sectionAccount() + sectionLogs() })
   items.push({ id: '__data__', label: '数据', html: sectionData() })
-  items.push({ id: '__about__', label: 'AuraLife', html: sectionAbout() })
+  items.push({ id: '__about__', label: 'AuraLife', html: sectionAbout() + sectionAnnouncement() })
   window._cfgItems = items
   const nav = $('#cfg-nav')
   nav.innerHTML = items.map((it, i) => '<button data-cfgitem="' + it.id + '" class="cfg-nav-item' + (i === 0 ? ' active' : '') + '">' + esc(it.label) + '</button>').join('')
@@ -1513,7 +1516,7 @@ function showCfgItem(id) {
   $$('#cfg-nav [data-cfgitem]').forEach((b) => b.classList.toggle('active', b.dataset.cfgitem === id))
   const box = $('#cfg-detail')
   box.innerHTML = it.html
-  if (id === '__about__') fillAbout()
+  if (id === '__about__') { fillAbout(); loadAnnouncementState() }
   box.onclick = (e) => {
     const cp = e.target.closest('#pw-save')
     if (cp) return changePassword()
@@ -1754,6 +1757,77 @@ async function fillAbout() {
       o.textContent = p === 'win32' ? 'Windows' : p === 'linux' ? 'Linux' : p === 'darwin' ? 'macOS' : (p || '未知') + (hv.arch ? ' · ' + String(hv.arch) : '')
     }
   } catch (error) {}
+}
+
+// ---------- 云公告 ----------
+// 拉取、镜像、去重标记全在服务端（core/announcement.js）；这里只有开关/镜像设置、
+// 立即检查按钮和弹窗展示。任何一端点了「知道了」，其它端就不再弹（服务端一份 ack 标记）。
+let annShownVersion = 0
+
+function sectionAnnouncement() {
+  return '<div class="section"><h3>云公告</h3><div class="body">' +
+    rowSwitch('启用', 'announcement.enabled', '关掉后完全不拉公告、不弹窗（不发出任何请求）') +
+    rowInput('镜像站', 'announcement.mirror', '访问 GitHub 用的镜像（默认 ghp.kokona.org），镜像失败会自动退直连') +
+    '<div class="row"><label>状态</label><div class="ctl"><span class="muted" id="ann-state">…</span></div></div>' +
+    '<div class="row"><label>检查</label><div class="ctl"><button class="ghost small" id="ann-check">立即检查</button></div></div>' +
+    '</div></div>'
+}
+
+function renderAnnState(el, r) {
+  if (!el) return
+  if (!r) { el.textContent = '查不到'; return }
+  if (!r.enabled) { el.textContent = '已停用'; return }
+  const parts = []
+  const ann = r.announcement
+  if (ann) parts.push('当前 v' + ann.version + (r.fresh ? '（还没看过）' : '') + (ann.title ? '「' + ann.title + '」' : ''))
+  else parts.push('还没拉到公告')
+  if (r.error) parts.push('上次拉取失败：' + r.error)
+  el.textContent = parts.join(' · ')
+}
+
+async function loadAnnouncementState() {
+  const el = $('#ann-state')
+  const btn = $('#ann-check')
+  if (btn) btn.onclick = async () => {
+    btn.disabled = true
+    try {
+      const r = await api('/api/announcement/check', { method: 'POST', body: {} })
+      if (!r.ok) { toast(r.reason || '检查失败', 'err'); return }
+      toast(r.changed ? '有新公告：' + ((r.announcement && r.announcement.title) || '') : '已是最新', 'ok')
+      renderAnnState(el, r.current)
+      if (r.current && r.current.fresh && r.current.announcement) showAnnouncementCard(r.current.announcement)
+    } finally { btn.disabled = false }
+  }
+  const r = await api('/api/announcement')
+  renderAnnState(el, r && r.ok !== false ? r : null)
+}
+
+// 弹窗：同一版本本会话最多弹一次（SSE 广播和启动 GET 可能都到）。
+function showAnnouncementCard(ann) {
+  if (!ann || !ann.body) return
+  const v = Number(ann.version) || 0
+  if (v && v <= annShownVersion) return
+  if (v) annShownVersion = v
+  const ov = document.createElement('div')
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:70;display:flex;align-items:center;justify-content:center;padding:20px'
+  const card = document.createElement('div')
+  card.style.cssText = 'background:var(--panel,#181a20);color:var(--text,#eee);border:1px solid var(--line,#333);border-radius:12px;max-width:420px;width:100%;padding:16px'
+  card.innerHTML = '<div style="font-weight:600;margin-bottom:4px">' + esc(ann.title || '公告') + '</div>' +
+    (ann.date ? '<div class="muted" style="font-size:12px;margin-bottom:8px">' + esc(ann.date) + '</div>' : '') +
+    '<div style="white-space:pre-wrap;font-size:13px;line-height:1.7;max-height:50vh;overflow:auto">' + esc(ann.body) + '</div>' +
+    '<div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="primary small" data-ann-ok>知道了</button></div>'
+  ov.appendChild(card)
+  document.body.appendChild(ov)
+  const close = () => { try { ov.remove() } catch {} }
+  card.querySelector('[data-ann-ok]').onclick = () => { close(); api('/api/announcement/ack', { method: 'POST', body: {} }).catch(() => {}) }
+  ov.onclick = (e) => { if (e.target === ov) close() }
+}
+
+async function checkAnnouncementOnBoot() {
+  try {
+    const r = await api('/api/announcement')
+    if (r && r.ok !== false && r.fresh && r.announcement) showAnnouncementCard(r.announcement)
+  } catch {}
 }
 
 function rowSwitch(label, key, hint) {
@@ -2304,6 +2378,7 @@ async function boot({ silent = false } = {}) {
   if (botState.needSetup) { showGate('setup'); initWizard(); return }
   if (!me) { showGate('login'); bindLogin(); return }
   await enterApp()
+  checkAnnouncementOnBoot()
   // Ta 改了名字/身份之后不用关页面：30s 轮询 /api/state，聊天页头部名字自动跟上
   if (stateTimer) clearInterval(stateTimer)
   stateTimer = setInterval(async () => {

@@ -60,6 +60,7 @@ export function stripHostReminders(text) {
   for (let i = 0; i < 3 && AF_META_TAG.test(out); i++) out = out.replace(AF_META_TAG, '')
   out = out.replace(AF_META_BROKEN, '')
   out = out.replace(PROTOCOL_TAG, '')
+  out = stripNoticeBlocks(out)
   // 时间上下文三行：如果整段都在，一次清掉；否则逐行清。
   out = out
     .replace(/^Time sampled while preparing turn\b[\s\S]*?Elapsed since the preceding (?:model-visible message|step context):[^\n]*$/gim, '')

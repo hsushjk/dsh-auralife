@@ -22,6 +22,7 @@ import { findGapSentence } from './life/gap.js'
 import { createOrganHost } from './organs/organ-host.js'
 import { createBootstrap, capabilityGapText } from './organs/organ-bootstrap.js'
 import { createLocal, fileOf } from './local/local.js'
+import { createAnnouncement } from './core/announcement.js'
 import { textToSpeech, transcribe, asrReady } from './voice/tts.js'
 import { toMono16k } from './voice/wav.js'
 import { buildTools, defineTool } from './tools/tools.js'
@@ -190,6 +191,9 @@ export function apply(ctx) {
   }
 
   const web = createWebServer({ dsh: ctx, getConfig, setConfig, publicConfig, log })
+
+  // 云公告：服务端统一拉取（镜像优先、直连兜底），三端只读 + 确认，去重标记也在服务端。
+  const announcement = createAnnouncement({ getConfig, log: logger.child('announcement'), emit: (type, payload) => web.emit(type, payload) })
 
   log.info('聊天存储 v2 已加载：一文件=一页（seg-001-…），媒体外置，保留天数可配')
 
@@ -455,6 +459,8 @@ export function apply(ctx) {
   }, '冷落检测'), 60_000), 'auralife: 冷落检测')
   ctx.effect(() => ctx.interval(safe(() => organHost.tickAll(), '自举器官心跳'), 60_000), 'auralife: 自举器官心跳')
   ctx.effect(() => ctx.interval(safe(() => hub.cleanupVoice(), '语音条清理'), 60 * 60_000), 'auralife: 语音条清理')
+  // 云公告：15 分钟拉一次（fetch 内部镜像优先直连兜底；开关关掉时 tick 直接返回，不发任何请求）。
+  ctx.effect(() => ctx.interval(safe(whenReady(() => announcement.tick()), '云公告'), 15 * 60_000), 'auralife: 云公告')
 
   // 宿主信息（「关于」页展示 DSH 版本 / 操作系统）
   const hostInfo = () => {
@@ -465,7 +471,7 @@ export function apply(ctx) {
     return { dshVersion, node: process.version, platform: process.platform, arch: process.arch }
   }
 
-  web.register(ctx, { hub, azone, stickers, memory, drive, imageGen, listModels, azoneSocial, logger, asrInfo: tts.asrInfo, rebindPort: () => web.listenPort(), self, life, wishes, organHost, chemistry, alarm, sleep, hostInfo })
+  web.register(ctx, { hub, azone, stickers, memory, drive, imageGen, listModels, azoneSocial, logger, asrInfo: tts.asrInfo, rebindPort: () => web.listenPort(), self, life, wishes, organHost, chemistry, alarm, sleep, hostInfo, announcement })
 
   ctx.effect(() => {
     web.listenPort()

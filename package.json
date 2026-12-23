@@ -6,6 +6,9 @@
   "author": "hsushjk",
   "type": "module",
   "main": "src/host.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     ".": "./src/host.js",
     "./client": "./client/client.js",

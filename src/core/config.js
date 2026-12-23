@@ -19,6 +19,10 @@ export const DEFAULTS = {
 
   logs: { maxMB: 2 },
 
+  // 云公告：服务端定时从 GitHub 拉公告（默认走镜像站，部分地区直连 GitHub 不通），
+  // 三端只展示、共用一份服务端「已读」标记；关闭后完全不发任何请求。
+  // source 留空 = 用内置的仓库公告文件地址。
+  announcement: { enabled: true, mirror: 'https://ghp.kokona.org', source: '' },
   theme: { mode: 'follow', background: '' },
   imageGen: {
     enabled: false,
@@ -120,7 +124,7 @@ const hhmm = (v, d) => (/^\d{1,2}:\d{2}$/.test(String(v)) ? String(v) : d)
 
 export function normalize(raw) {
   const c = deepMerge(DEFAULTS, raw)
-  for (const k of ['web', 'model', 'merge', 'theme', 'sound', 'voice', 'stickers', 'diary', 'local', 'azoneSocial', 'drive', 'imageGen']) {
+  for (const k of ['web', 'model', 'merge', 'theme', 'sound', 'voice', 'stickers', 'diary', 'local', 'azoneSocial', 'drive', 'imageGen', 'announcement']) {
     c[k] = isObj(c[k]) ? c[k] : structuredClone(DEFAULTS[k])
   }
   for (const k of ['cosyvoice', 'gptsovits', 'http']) {
@@ -209,6 +213,9 @@ export function normalize(raw) {
   delete c.azoneSocial.maxPerDay
   c.history = isObj(c.history) ? c.history : {}
   c.history.keepDays = num(c.history.keepDays, 30, 3, 3650)
+  c.announcement.enabled = bool(c.announcement.enabled, true)
+  c.announcement.mirror = String(c.announcement.mirror || '').trim().slice(0, 300)
+  c.announcement.source = String(c.announcement.source || '').trim().slice(0, 300)
   delete c.imagegen // 早期版本的小写残留键，与 imageGen 并存会造成开关状态不一致
   c.imageGen.enabled = bool(c.imageGen.enabled, false)
   c.imageGen.ownerOnly = bool(c.imageGen.ownerOnly, true)

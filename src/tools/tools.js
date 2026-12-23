@@ -1,5 +1,6 @@
 import { fetchImage } from '../core/net.js'
 import { OWNER_ID } from '../chat/access.js'
+import { wrapToolReceipt } from '../chat/envelope.js'
 
 export function defineTool({ name, description, properties = {}, required = [], execute }) {
   const parameters = { type: 'object', properties, required, additionalProperties: false }
@@ -9,7 +10,12 @@ export function defineTool({ name, description, properties = {}, required = [], 
     parameters,
     output: {
       schema: { type: 'object', additionalProperties: true, properties: {} },
-      render: (_args, value) => [{ type: 'text', text: value && value.ok === false ? '✗ ' + (value.message || '没成功') : (value && value.message) || '✓' }],
+      // 工具回执是给模型看的说明，不是对方说的话：统一套系统提醒信封，
+      // 免得模型（尤其小模型）把「发出去了」这类回执当成用户新消息接话。
+      render: (_args, value) => {
+        const text = value && value.ok === false ? '✗ ' + (value.message || '没成功') : (value && value.message) || '✓'
+        return [{ type: 'text', text: wrapToolReceipt(text) }]
+      },
     },
     async execute(args, exec) {
       try {

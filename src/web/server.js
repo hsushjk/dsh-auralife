@@ -16,6 +16,7 @@ import * as backupRoutes from './routes/backup.js'
 import * as voiceRoutes from './routes/voice.js'
 import * as settingsRoutes from './routes/settings.js'
 import * as debugRoutes from './routes/debug.js'
+import * as announcementRoutes from './routes/announcement.js'
 import {
   needSetup, setupOwner, verify, issueSession, sessionUser, dropSession,
   ownerInfo, listGuests, createGuest, updateGuest, deleteGuest, displayNameOf, changePassword,
@@ -141,7 +142,7 @@ export function createWebServer({ dsh, getConfig, setConfig, publicConfig, log, 
   function buildRoutes(deps) {
     if (routesReady) return
     const ctx = buildContext(deps)
-    for (const mod of [sessionRoutes, chatRoutes, azoneRoutes, mediaRoutes, memoryRoutes, backupRoutes, voiceRoutes, settingsRoutes, debugRoutes]) {
+    for (const mod of [sessionRoutes, chatRoutes, azoneRoutes, mediaRoutes, memoryRoutes, backupRoutes, voiceRoutes, settingsRoutes, debugRoutes, announcementRoutes]) {
       mod.register(router, ctx)
     }
     routesReady = true
