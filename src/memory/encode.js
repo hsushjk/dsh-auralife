@@ -71,15 +71,64 @@ function parseArr(out) {
   try { return JSON.parse(m[0]) } catch { return [] }
 }
 
+// 纯归一化（不做近义词合并）：证据比对要求「逐字」，只去空白/标点/大小写。
+function plainNorm(s) {
+  return String(s || '').toLowerCase().replace(/[\s，。！？；：、,.!?;:''"“”‘’「」『』（）()【】\[\]…—\-~·<>《》]+/g, '')
+}
+
+// ev 与对话原文的比对：正文必须逐字（归一化后）出现，防止编造；
+// 唯一宽容是说话人前缀——模型可能用姓名、id 或「姓名（id）」当引语前缀，
+// 剥掉前缀后再比对一次（前缀后仍须逐字命中）。
+function evMatches(block, ev) {
+  const e = String(ev || '')
+  if (block.includes(plainNorm(e))) return true
+  const m = e.match(/^[^：:（(]{1,24}(?:（[^）]{1,32}）|\([^)]{1,32}\))?：/)
+  return !!(m && block.includes(plainNorm(e.slice(m[0].length))))
+}
+
+// told 证据校验（纯函数，便于单测）。模型最爱在日记/独白里编「主人亲口说过」的假记忆，
+// 所以 told 必须同时满足三点，缺一降级为 inferred 并压低 conf：
+//   1. 本段有真人对话原文（日记/独白/系统产出是单方内容，不存在「对方说出口」）；
+//   2. about_id 是本段真实在场的说话人（people 之一）；
+//   3. 带非空 ev（对方原话），且归一化后能在对话原文里逐字找到。
+// 返回降级明细（{text, reason}）供调用方记日志。
+export function vetTold(facts, { people = [], userLines = [] } = {}) {
+  const lines = Array.isArray(userLines) ? userLines : []
+  const block = plainNorm(lines.join('\n'))
+  const speakers = new Set((people || []).map(String))
+  const demoted = []
+  for (const f of facts || []) {
+    if (!f || String(f.src) !== 'told') continue
+    let reason = ''
+    if (!lines.length) {
+      reason = '本段没有对话原文（日记/独白等单方产出），不能当作对方亲口说'
+    } else {
+      const subj = String(f.about_id ?? '').trim()
+      if (subj && !speakers.has(subj)) reason = `说话人 ${subj} 不在本段对话中`
+      else if (!String(f.ev || '').trim()) reason = '没有给出对方原话（ev 为空）'
+      else if (!evMatches(block, f.ev)) reason = 'ev 在本段对话原文中逐字找不到'
+    }
+    if (reason) {
+      f.src = 'inferred'
+      f.conf = Math.min(numOr(f.conf, 0.5), 0.4)
+      demoted.push({ text: String(f.text || ''), reason })
+    }
+  }
+  return demoted
+}
+
 export function createEncode({ dsh, getConfig, store, log = console }) {
   // 从一段已格式化的聊天文本里抽事实，写版本链。
   // 返回 { added, superseded, summary, skipped }
-  async function extractFacts(chatId, transcript, { people = [], summary = '' } = {}) {
+  async function extractFacts(chatId, transcript, { people = [], summary = '', userLines } = {}) {
     const cfg = getConfig()
     const current = store.currentFacts()
     // 相关候选：同 people 的事实 + 粗字面匹配（这里只按 subj 过滤，语义召回在 recall.js）
     const subjSet = new Set(people.map(String))
     const related = current.filter((f) => subjSet.has(f.subj)).slice(-40)
+    // 本段是否为真实对话（encodeSegment 传对话原文；日记/独白等单方内容不传）。
+    // 非对话场景 told 一律不认（校验兜底在 vetTold，这里同步关掉 prompt 里的 told 通道）。
+    const dialogue = Array.isArray(userLines) && userLines.length > 0
 
     const system = [
       '你帮一个叫「AuraLife」的聊天角色整理长期记忆。下面是一段聊天/记录，说话人后面括号里是用户标识（owner 是主人，guest-N 是客人）。',
@@ -87,10 +136,13 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
       `其中 ${OWNER_ID} 是它的${cfg.ownerName || '主人'}。`,
       '',
       '每条事实必须带 src（来源）：',
-      '  "told"     —— 对方明确说出口的（喜好/身份/近况/约定）；',
+      '  "told"     —— 对方明确说出口的（喜好/身份/近况/约定），且必须带 ev 字段：把对方那句话从聊天记录里逐字摘出来（含说话人前缀）；摘不出来、不是对方当面说的，就不能标 told；',
       '  "inferred" —— 你从上下文推测出来的，不是对方原话；',
       '  "self_did" —— AuraLife 自己做过或答应过的事（承诺）；',
       '  "imagined" —— 你猜的、没根据的。拿不准就写 "inferred"，不要写 imagined。',
+      '',
+      // 日记/独白等非对话内容：不存在「对方发言」，直接封死 told 通道（vetTold 校验兜底）
+      dialogue ? '' : '注意：下面这段不是聊天对话，没有「对方」的发言（可能是日记、独白或系统生成的记录）。其中提到的关于别人的事，都是你的推测、回忆或转述，一律不许标 "told"，全部按把握程度写 "inferred"。',
       '',
       '每条还要带 op：',
       '  "add"      —— 全新事实；',
@@ -107,9 +159,9 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
       related.length
         ? '已经记得的事（#编号 是旧记忆的 id）：\n' + related.map((f) => `#${f.id} [${f.src}] ${f.aboutName ? '[' + f.aboutName + '] ' : ''}${f.text}`).join('\n') + '\n\n'
         : '',
-      '只输出一个 JSON 对象：{"summary":"这段发生了什么，一两句，无人称省略主语也行","facts":[{"op":"add","text":"…","about":"小明","about_id":"guest-1","src":"told","conf":0.6,"kind":"preference"}]}。',
+      '只输出一个 JSON 对象：{"summary":"这段发生了什么，一两句，无人称省略主语也行","facts":[{"op":"add","text":"…","about":"小明","about_id":"guest-1","src":"told","ev":"guest-1：我是小明","conf":0.6,"kind":"preference"}]}。',
       'about 写这件事是关于谁的名字，about_id 写那个人的用户标识（owner/guest-N），不知道就不写。没有值得记的 facts 就输出空数组。',
-    ].join('\n')
+    ].filter(Boolean).join('\n')
 
     const out = await askModel(dsh, {
       cfg,
@@ -129,6 +181,13 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
     }
 
     const newSummary = String(parsed.summary || '').trim().slice(0, 200)
+
+    // told 证据校验：非对话场景(日记/独白)或 ev 与原文对不上时降级为 inferred。
+    // userLines 缺省时用 transcript 兜底（真实对话链路都传对话原文行）。
+    const linesForVet = userLines !== undefined ? userLines : [transcript]
+    const demoted = vetTold(parsed.facts, { people, userLines: linesForVet })
+    for (const d of demoted) log.warn(`记忆降级 [told→inferred]：${d.text.slice(0, 60)}（${d.reason}）`)
+
     const nowFacts = store.currentFacts()
     let added = 0
     let superseded = 0
@@ -144,7 +203,10 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
       if (/^(我|AuraLife)/.test(String(x.about || '')) || String(x.about || '') === 'AuraLife') continue
 
       const id = String(x.about_id ?? '').trim()
-      const subj = /^[a-z][\w-]*$/.test(id) ? id : (chatId && chatId !== 'azone' ? chatId : '')
+      // 主体一致性：只认真实用户标识（owner / guest-N），并要求与本段场景一致。
+      // 日记等单方内容 chatId 可能是 'diary'，绝不能当作用户主体落到事实行上。
+      const idLooksUser = id === OWNER_ID || /^guest-\d+$/.test(id)
+      const subj = idLooksUser && people.includes(id) ? id : (idLooksUser ? id : '')
       const src = ['told', 'inferred', 'self_did', 'imagined'].includes(String(x.src)) ? String(x.src) : 'inferred'
       const conf = Math.max(0, Math.min(1, numOr(x.conf, 0.5)))
       // 事实类型交给抽取模型判断：正则只能兜底，猜错了没有纠正入口。
@@ -248,7 +310,9 @@ export function createEncode({ dsh, getConfig, store, log = console }) {
     for (const s of segs) {
       const people = peopleOf(s)
       const transcript = s.map((m) => lineOf(m, names)).join('\n')
-      const r = await extractFacts(chatId, transcript, { people })
+      // 对话原文行（非 bot 的消息），供 told 证据校验逐字比对
+      const userLines = s.filter((m) => m.who !== 'bot').map((m) => lineOf(m, names))
+      const r = await extractFacts(chatId, transcript, { people, userLines })
       added += r.added
       superseded += r.superseded
       if (Array.isArray(r.addedIds)) addedIds.push(...r.addedIds)
