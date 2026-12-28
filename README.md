@@ -29,7 +29,7 @@ DeepSeek Harness（DSH）插件。数字生命——内分泌三激素、执念�
 
 ## 安装
 
-需要 [DeepSeek Harness 官方版](https://www.deepseek.com/en/harness/)（第三方未测试，无法保证）。推荐 DSH 0.2.2-rc.5 及以上——这个版本上验证过动态背景上下文（时间/身体状态每轮刷新）和消息信封的完整链路；更早版本没有测过，若要支持需要确认 `systemPrompt.context` 每轮重新求值、运行时上下文以 `<system-reminder>` 送达这两个行为。
+需要 [DeepSeek Harness 官方版](https://www.deepseek.com/en/harness/)（第三方未测试，无法保证）。需要 **DSH 0.4.0-rc.1 及以上**：定时器服务 `std:timer` 从 DSH 0.4 起提供，本插件在 `engines.dsh` 中声明了最低版本；更早的 0.2.x 版本上插件会一直等待 `timer` 服务而无法启动。
 
 1. 安装（任选其一）：
    - 从 npm 安装：在 DSH 里执行 `dsh plugin add dsh-auralife`，或把 `"dsh-auralife": "^1.0.0"` 写进 profile 的 `dependencies`。

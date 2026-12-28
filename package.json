@@ -1,6 +1,6 @@
 {
   "name": "dsh-auralife",
-  "version": "2.0.4",
+  "version": "2.1.0",
   "description": "AuraLife：住在DSH里的数字生命",
   "license": "MIT",
   "author": "hsushjk",
@@ -27,7 +27,8 @@
     "package.json"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": ">=0.4.0-rc.1"
   },
   "keywords": [
     "deepseek-harness",

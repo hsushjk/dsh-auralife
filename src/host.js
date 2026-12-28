@@ -34,7 +34,7 @@ import { createWebServer } from './web/server.js'
 export const name = 'auralife'
 
 // speechToText 不写进 inject：老版本 DSH 没这个服务，写进去插件会一直等它。用 ctx.get 懒取。
-export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
+export const inject = ['agents', 'sessions', 'webServer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm', 'std:timer']
 
 export function apply(ctx) {
 
